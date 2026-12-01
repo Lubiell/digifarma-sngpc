@@ -376,7 +376,7 @@ function laboratorioPeloMs(ms) {
 }
 
 function anotarLaboratorios() {
-  ['itens', 'conferencia_xml', 'vendas_problema', 'vendasRecentes'].forEach((no) => {
+  ['itens', 'conferencia_xml', 'vendas_problema', 'vendasRecentes', 'controlados'].forEach((no) => {
     lista(no).forEach((i) => {
       if (i && !i.laboratorio) {
         const nome = laboratorioPeloMs(i.ms);
@@ -525,6 +525,7 @@ $('busca-controlados').oninput = (e) => { estado.buscaControlados = e.target.val
 ['psicotropico', 'antimicrobiano'].forEach((g) => {
   $('grupo-' + g).onclick = () => { estado.grupoControlados = g; pintarControlados(); };
 });
+$('btn-desmarcar-varios').onclick = () => pedirDesmarcarVarios();
 $('busca-xml').oninput = (e) => { estado.buscaXml = e.target.value; pintarXml(); };
 
 /* ============================================================
@@ -1051,13 +1052,7 @@ function pedirZerarNegativo(i) {
   });
 }
 
-function pedirDesmarcar(i, sugerido) {
-  if (escritaDesligada('desmarcar')) return;
-  const corpo = criar('div');
-  const p = criar('p', 'sublinha');
-  p.textContent = (i.descricao || 'Produto') + ' (código ' + i.codigo + '). Desmarcado, o produto '
-    + 'sai do SNGPC: as vendas dele deixam de ser escrituradas. Use só para produto marcado '
-    + 'por engano. Para voltar, marque a caixa de novo no cadastro do Digifarma.';
+function seletorDeMarca(sugerido) {
   const rotulo = criar('label', 'campo');
   const span = criar('span'); span.textContent = 'Desmarcar';
   const sel = criar('select');
@@ -1068,6 +1063,17 @@ function pedirDesmarcar(i, sugerido) {
   // Vindo da lista de um grupo, ja sugere desmarcar so aquela marca.
   if (sugerido) sel.value = sugerido;
   rotulo.append(span, sel);
+  return { rotulo, sel };
+}
+
+function pedirDesmarcar(i, sugerido) {
+  if (escritaDesligada('desmarcar')) return;
+  const corpo = criar('div');
+  const p = criar('p', 'sublinha');
+  p.textContent = (i.descricao || 'Produto') + ' (código ' + i.codigo + '). Desmarcado, o produto '
+    + 'sai do SNGPC: as vendas dele deixam de ser escrituradas. Use só para produto marcado '
+    + 'por engano. Para voltar, marque a caixa de novo no cadastro do Digifarma.';
+  const { rotulo, sel } = seletorDeMarca(sugerido);
   corpo.append(p, rotulo);
   abrirModal({
     titulo: 'Desmarcar no Digifarma',
@@ -1080,6 +1086,61 @@ function pedirDesmarcar(i, sugerido) {
           acao: 'desmarcar_controlado', produtoId: String(i.codigo), desmarcar: sel.value,
           pedidoEm: agora(), pedidoPor: estado.operador, estado: 'pendente'
         }).then((ok) => ok && avisar('Pedido enviado. O agente desmarca na próxima passagem dele.'))
+          .catch((e) => avisar('O Firebase recusou o pedido: ' + (e.message || e)));
+      } }
+    ]
+  });
+}
+
+/* Varios produtos num pedido so: a lista que a aba Controlados mostra agora,
+   com uma caixa por produto. Faz pelo celular o que o desmarcar-controlados.bat
+   fazia no servidor, pelo mesmo caminho do botao de um produto (agente, escrita
+   liberada, registro em farmacia/ajustes). */
+function pedirDesmarcarVarios() {
+  if (escritaDesligada('desmarcar')) return;
+  const itens = controladosVisiveis();
+  if (!itens.length) { avisar('Nenhum produto nesta lista.'); return; }
+  const corpo = criar('div');
+  const p = criar('p', 'sublinha');
+  p.textContent = 'Marque os produtos marcados por engano. Desmarcado, o produto sai do SNGPC: '
+    + 'as vendas dele deixam de ser escrituradas. Para voltar, marque a caixa de novo no '
+    + 'cadastro do Digifarma.';
+  const { rotulo, sel } = seletorDeMarca(estado.grupoControlados);
+  const todos = criar('label', 'escolha escolha-todos');
+  const caixaTodos = criar('input'); caixaTodos.type = 'checkbox';
+  const textoTodos = criar('span'); textoTodos.textContent = 'Todos (' + itens.length + ')';
+  todos.append(caixaTodos, textoTodos);
+  const caixas = criar('div', 'escolhas');
+  const marcas = itens.map((c) => {
+    const l = criar('label', 'escolha');
+    const x = criar('input'); x.type = 'checkbox'; x.value = String(c.codigo);
+    const t = criar('span');
+    t.textContent = (c.descricao || 'Código ' + c.codigo)
+      + ' — ' + [c.laboratorio, 'cód. ' + c.codigo, 'saldo ' + Number(c.saldo || c.saldoProduto || 0)]
+        .filter(Boolean).join(' · ');
+    l.append(x, t);
+    caixas.appendChild(l);
+    return x;
+  });
+  caixaTodos.onchange = () => marcas.forEach((x) => { x.checked = caixaTodos.checked; });
+  corpo.append(p, rotulo, todos, caixas);
+  abrirModal({
+    titulo: 'Desmarcar vários no Digifarma',
+    corpo,
+    acoes: [
+      { texto: 'Cancelar', aoClicar: fecharModal },
+      { texto: 'Desmarcar marcados', estilo: 'botao-perigo', aoClicar: async () => {
+        const codigos = marcas.filter((x) => x.checked).map((x) => x.value);
+        if (!codigos.length) { avisar('Marque pelo menos um produto.'); return; }
+        const quais = sel.value;
+        fecharModal();
+        if (!(await confirmar('Confirmar', 'Desmarcar ' + sel.options[sel.selectedIndex].text.toLowerCase()
+          + ' de ' + codigos.length + ' produto(s) no Digifarma?', 'Desmarcar', 'botao-perigo'))) return;
+        gravarPedido({
+          acao: 'desmarcar_controlado', produtoIds: codigos.join(','), desmarcar: quais,
+          pedidoEm: agora(), pedidoPor: estado.operador, estado: 'pendente'
+        }).then((ok) => ok && avisar('Pedido enviado (' + codigos.length + ' produtos). '
+            + 'O agente desmarca na próxima passagem dele; a resposta aparece na aba Situação.'))
           .catch((e) => avisar('O Firebase recusou o pedido: ' + (e.message || e)));
       } }
     ]
@@ -1122,6 +1183,15 @@ function classeDoControlado(c) {
   return 'Sem marca';
 }
 
+/* O que a aba Controlados mostra agora: o grupo escolhido, com saldo, filtrado
+   pela busca e em ordem alfabetica. "Desmarcar varios" oferece exatamente isto. */
+function controladosVisiveis() {
+  return listaControlados().filter(temSaldo)
+    .filter((c) => doGrupo(c, estado.grupoControlados))
+    .filter((c) => combina(c, estado.buscaControlados, ['descricao', 'laboratorio', 'ms', 'ean', 'codigo']))
+    .sort((a, b) => String(a.descricao || '').localeCompare(String(b.descricao || ''), 'pt-BR'));
+}
+
 function pintarControlados() {
   const alvo = $('lista-controlados');
   if (!alvo) return;
@@ -1130,7 +1200,6 @@ function pintarControlados() {
   const aviso = $('controlados-aviso');
   const comSaldo = listaControlados().filter(temSaldo);
   const grupo = estado.grupoControlados;
-  const todos = comSaldo.filter((c) => doGrupo(c, grupo));
   [['psicotropico', 'Controlados'], ['antimicrobiano', 'Antimicrobianos']].forEach(([g, nome]) => {
     const b = $('grupo-' + g);
     b.textContent = nome + ' (' + comSaldo.filter((c) => doGrupo(c, g)).length + ')';
@@ -1147,9 +1216,8 @@ function pintarControlados() {
     aviso.hidden = true;
   }
 
-  const itens = todos
-    .filter((c) => combina(c, estado.buscaControlados, ['descricao', 'ms', 'ean', 'codigo']))
-    .sort((a, b) => String(a.descricao || '').localeCompare(String(b.descricao || ''), 'pt-BR'));
+  const itens = controladosVisiveis();
+  $('btn-desmarcar-varios').hidden = !itens.length;
 
   $('controlados-vazio').hidden = itens.length > 0 || !!estado.buscaControlados
     || !estado.inventario?.controlados;
@@ -1165,6 +1233,7 @@ function pintarControlados() {
       titulo: c.descricao || ('Código ' + (c.codigo || '?')),
       meta: [
         c.codigo && 'Cód. ' + c.codigo,
+        c.laboratorio && 'Lab. ' + c.laboratorio,
         c.ms && 'M.S. ' + c.ms,
         c.ean && 'EAN ' + c.ean
       ],
@@ -1186,6 +1255,7 @@ function pintarControlados() {
 function detalheDoControlado(c, saldo, outro) {
   const d = definicoes([
     ['Código do Digifarma', c.codigo],
+    ['Laboratório', c.laboratorio],
     ['Registro M.S.', c.ms],
     ['Código de barras', c.ean],
     ['Psicotrópico', c.psicotropico ? 'SIM' : 'não'],
@@ -2470,6 +2540,6 @@ if (location.protocol === 'file:') {
 
 /* exposto para o teste de fumaça */
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { normalizar, combina, dataBR, estado, pintarPonteiroSugerido, vendasPorDia,
+  module.exports = { normalizar, combina, dataBR, estado, controladosVisiveis, pintarPonteiroSugerido, vendasPorDia,
     pintarComando, pintarRelatorio, retornoSemResposta, detalheDoSaldo, pintarConfiancaDoSaldo, gravarPedido, pintarSaldo, envioDaApi, linhaDaApi, textoDaAtualizacao, textoXmlRede, hashesDoTexto, envioDaApiPelaData, reenvioAceito, pintarAceites, datasDeEnvio, pintarRetornos, chaveDoPedido, envioDaApi, avisarDadoVelho, pintarRelatorio, comoLista, datasBR, temSaldo, doGrupo, pintarControlados, html };
 }
