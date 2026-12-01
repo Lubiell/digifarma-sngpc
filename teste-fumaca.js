@@ -637,6 +637,26 @@ if (exportado.doGrupo) {
   });
 }
 
+if (exportado.controladosVisiveis) {
+  conferir('controlados: "Desmarcar vários" oferece só o que a lista mostra, e busca por laboratório', () => {
+    const e = exportado.estado;
+    const antes = [e.inventario, e.grupoControlados, e.buscaControlados];
+    try {
+      e.inventario = { controlados: [
+        { codigo: '2', descricao: 'ZOLPIDEM', laboratorio: 'EMS', psicotropico: true, saldo: 3 },
+        { codigo: '1', descricao: 'ALPRAZOLAM', laboratorio: 'ACHE', psicotropico: true, saldo: 1 },
+        { codigo: '3', descricao: 'AMOXICILINA', laboratorio: 'EMS', antimicrobiano: true, saldo: 5 },
+        { codigo: '4', descricao: 'CLONAZEPAM', laboratorio: 'EMS', psicotropico: true, saldo: 0 }] };
+      e.grupoControlados = 'psicotropico'; e.buscaControlados = '';
+      igual(exportado.controladosVisiveis().map((c) => c.codigo).join(), '1,2', 'grupo, com saldo, em ordem');
+      e.buscaControlados = 'ems';
+      igual(exportado.controladosVisiveis().map((c) => c.codigo).join(), '2', 'busca pelo laboratório');
+    } finally {
+      [e.inventario, e.grupoControlados, e.buscaControlados] = antes;
+    }
+  });
+}
+
 if (exportado.textoXmlRede) {
   conferir('servidor: mostra a situação do XML de cada computador, sem senha', () => {
     if (!exportado.textoXmlRede(undefined).includes('só o servidor')) throw new Error('vazio');

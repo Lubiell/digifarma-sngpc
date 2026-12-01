@@ -7452,89 +7452,161 @@ COLUNAS_CONTROLADO = {
 }
 
 
+# Quantos produtos um pedido do app pode desmarcar de uma vez. A lista da
+# aba Controlados raramente passa de umas dezenas; o teto só impede que um
+# pedido errado (ou adulterado) varra o cadastro.
+MAXIMO_DESMARCAR = 300
+
+
+def codigos_do_pedido(pedido):
+    """Os códigos de produto do pedido: 'produtoIds' (vários, separados por
+    vírgula) ou 'produtoId' (um). Qualquer coisa que não seja número é
+    recusada inteira — nada de desmarcar 'o que deu para entender'."""
+    varios = pedido.get('produtoIds')
+    if varios not in (None, '', []):
+        if isinstance(varios, (list, tuple)):
+            partes = [texto(v).strip() for v in varios]
+        else:
+            partes = [v.strip() for v in re.split(r'[,;\s]+', texto(varios))]
+        partes = [v for v in partes if v]
+        if not partes or not all(re.fullmatch(r'\d{1,18}', v) for v in partes):
+            raise RuntimeError('a lista de produtos tem código inválido')
+        if len(partes) > MAXIMO_DESMARCAR:
+            raise RuntimeError('no máximo %d produtos por pedido' % MAXIMO_DESMARCAR)
+        return list(dict.fromkeys(partes))
+    codigo = texto(pedido.get('produtoId')).strip()
+    if not re.fullmatch(r'\d{1,18}', codigo):
+        raise RuntimeError('diga qual produto (o código do Digifarma)')
+    return [codigo]
+
+
+def desmarcar_um(conexao, db, codigo, quais, pedido, conferidas):
+    """Desmarca um produto numa conexão já aberta. Devolve (recado, mudou)."""
+    linhas = consultar(conexao,
+                       'SELECT PRODUTO_ID, PRODUTO, REGISTRO_MS, PSICOTROPICO, '
+                       'ANTIMICROBIANO FROM PRODUTOS WHERE PRODUTO_ID = ?',
+                       (int(codigo),))
+    if not linhas:
+        raise RuntimeError('produto %s não existe no cadastro' % codigo)
+    linha = linhas[0]
+    nome = texto(linha.get('PRODUTO')).strip()
+    marcadas = [c for c in COLUNAS_CONTROLADO[quais]
+                if texto(linha.get(c)).strip() == 'S']
+    if not marcadas:
+        recado = '%s já não estava marcado como %s.' % (
+            nome[:40], ' nem '.join(c.lower() for c in COLUNAS_CONTROLADO[quais]))
+        # A tela agrupa por M.S. + lote e mostra o código de UM dos
+        # cadastros; a marca pode estar em outro com o mesmo registro.
+        # Desmarcar esse outro por conta própria seria mexer num produto
+        # que ninguém pediu — o recado diz qual é, e a decisão fica com
+        # quem está no Digifarma.
+        ms = so_digitos(linha.get('REGISTRO_MS'))
+        if ms:
+            outros = [l for l in consultar(conexao, CONSULTAS['produtos_controlados'])
+                      if so_digitos(l.get('REGISTRO_MS')) == ms
+                      and texto(l.get('PRODUTO_ID')) != codigo
+                      and any(texto(l.get(c)).strip() == 'S'
+                              for c in COLUNAS_CONTROLADO[quais])]
+            if outros:
+                recado += (' Com o mesmo M.S., continua marcado: %s. Desmarque '
+                           'esse no cadastro do Digifarma.' % ', '.join(
+                               '%s (código %s)' % (texto(l.get('PRODUTO')).strip()[:40],
+                                                   texto(l.get('PRODUTO_ID')))
+                               for l in outros[:3]))
+        return recado, False
+    for c in marcadas:
+        if c in conferidas:
+            continue
+        if not consultar(conexao, "SELECT FIRST 1 PRODUTO_ID FROM PRODUTOS "
+                                  "WHERE %s = 'N'" % c):
+            raise RuntimeError(
+                'nenhum produto tem %s = N no cadastro, então não sei como '
+                'o Digifarma grava "desmarcado". Desmarque no Digifarma.' % c)
+        conferidas.add(c)
+
+    afetadas = executar(
+        conexao,
+        'UPDATE PRODUTOS SET %s WHERE PRODUTO_ID = ? AND (%s)'
+        % (', '.join("%s = 'N'" % c for c in marcadas),
+           ' OR '.join("%s = 'S'" % c for c in marcadas)),
+        (int(codigo),))
+    if not afetadas:
+        raise RuntimeError('o Digifarma não aceitou a alteração em %s' % nome[:40])
+    registrar_ajuste(db, {
+        'tipo': 'desmarcar_controlado',
+        'por': texto(pedido.get('pedidoPor')),
+        'produtoId': codigo, 'produto': nome,
+        'ms': so_digitos(linha.get('REGISTRO_MS')),
+        'colunas': [{'coluna': c, 'de': 'S', 'para': 'N'} for c in marcadas],
+    })
+    return ('%s: desmarcado %s.' % (nome[:40], ' e '.join(c.lower() for c in marcadas)),
+            True)
+
+
 def desmarcar_controlado(config, db, pedido):
-    """Tira a marca de psicotrópico e/ou antimicrobiano de UM produto.
+    """Tira a marca de psicotrópico e/ou antimicrobiano de um ou mais produtos.
 
     É o mesmo que desmarcar a caixa no cadastro do Digifarma, feito do
     celular para quem não está no servidor. Desmarcado, o produto sai do
     SNGPC: as vendas dele deixam de ser escrituradas. Por isso só passa com
-    a escrita liberada, só mexe no produto pedido e guarda o antes e o
+    a escrita liberada, só mexe nos produtos pedidos e guarda o antes e o
     depois em farmacia/ajustes — remarcar é a caixa de volta no Digifarma.
+
+    Com vários produtos ('produtoIds'), cada um é gravado e registrado por
+    si: um que falha (não existe, em uso) não desfaz os outros, e a resposta
+    diz quais ficaram de fora.
 
     'N' tem de ser um valor que o Digifarma já usa na coluna: gravar uma
     marca que o sistema não conhece seria inventar cadastro."""
-    codigo = texto(pedido.get('produtoId')).strip()
-    if not re.fullmatch(r'\d{1,18}', codigo):
-        raise RuntimeError('diga qual produto (o código do Digifarma)')
+    codigos = codigos_do_pedido(pedido)
     quais = texto(pedido.get('desmarcar')).strip().lower() or 'ambos'
     if quais not in COLUNAS_CONTROLADO:
         raise RuntimeError('desmarcar aceita ambos, psicotropico ou antimicrobiano')
     conferir_escrita_liberada(config)
 
+    varios = 'produtoIds' in pedido and pedido.get('produtoIds') not in (None, '', [])
+    feitos, ja, falhas = [], [], []
+    conferidas = set()
     conexao = conectar_firebird(config)
     try:
-        linhas = consultar(conexao,
-                           'SELECT PRODUTO_ID, PRODUTO, REGISTRO_MS, PSICOTROPICO, '
-                           'ANTIMICROBIANO FROM PRODUTOS WHERE PRODUTO_ID = ?',
-                           (int(codigo),))
-        if not linhas:
-            raise RuntimeError('produto %s não existe no cadastro' % codigo)
-        linha = linhas[0]
-        nome = texto(linha.get('PRODUTO')).strip()
-        marcadas = [c for c in COLUNAS_CONTROLADO[quais]
-                    if texto(linha.get(c)).strip() == 'S']
-        if not marcadas:
-            recado = '%s já não estava marcado como %s.' % (
-                nome[:40], ' nem '.join(c.lower() for c in COLUNAS_CONTROLADO[quais]))
-            # A tela agrupa por M.S. + lote e mostra o código de UM dos
-            # cadastros; a marca pode estar em outro com o mesmo registro.
-            # Desmarcar esse outro por conta própria seria mexer num produto
-            # que ninguém pediu — o recado diz qual é, e a decisão fica com
-            # quem está no Digifarma.
-            ms = so_digitos(linha.get('REGISTRO_MS'))
-            if ms:
-                outros = [l for l in consultar(conexao, CONSULTAS['produtos_controlados'])
-                          if so_digitos(l.get('REGISTRO_MS')) == ms
-                          and texto(l.get('PRODUTO_ID')) != codigo
-                          and any(texto(l.get(c)).strip() == 'S'
-                                  for c in COLUNAS_CONTROLADO[quais])]
-                if outros:
-                    recado += (' Com o mesmo M.S., continua marcado: %s. Desmarque '
-                               'esse no cadastro do Digifarma.' % ', '.join(
-                                   '%s (código %s)' % (texto(l.get('PRODUTO')).strip()[:40],
-                                                       texto(l.get('PRODUTO_ID')))
-                                   for l in outros[:3]))
-            return recado
-        for c in marcadas:
-            if not consultar(conexao, "SELECT FIRST 1 PRODUTO_ID FROM PRODUTOS "
-                                      "WHERE %s = 'N'" % c):
-                raise RuntimeError(
-                    'nenhum produto tem %s = N no cadastro, então não sei como '
-                    'o Digifarma grava "desmarcado". Desmarque no Digifarma.' % c)
-
-        afetadas = executar(
-            conexao,
-            'UPDATE PRODUTOS SET %s WHERE PRODUTO_ID = ? AND (%s)'
-            % (', '.join("%s = 'N'" % c for c in marcadas),
-               ' OR '.join("%s = 'S'" % c for c in marcadas)),
-            (int(codigo),))
-        if not afetadas:
-            raise RuntimeError('o Digifarma não aceitou a alteração em %s' % nome[:40])
-        registrar_ajuste(db, {
-            'tipo': 'desmarcar_controlado',
-            'por': texto(pedido.get('pedidoPor')),
-            'produtoId': codigo, 'produto': nome,
-            'ms': so_digitos(linha.get('REGISTRO_MS')),
-            'colunas': [{'coluna': c, 'de': 'S', 'para': 'N'} for c in marcadas],
-        })
+        for codigo in codigos:
+            if not varios:
+                recado, mudou = desmarcar_um(conexao, db, codigo, quais, pedido, conferidas)
+                if not mudou:
+                    return recado
+                feitos.append(recado)
+                continue
+            try:
+                recado, mudou = desmarcar_um(conexao, db, codigo, quais, pedido, conferidas)
+            except Exception as e:
+                # sem o valor de "desmarcado" nenhum outro vai passar: para tudo
+                if 'Desmarque no Digifarma' in str(e) and not feitos:
+                    raise
+                # produto em uso em outro caixa (lock conflict) cai aqui: os
+                # outros seguem, e este volta na lista do que ficou de fora
+                falhas.append('%s (%s)' % (codigo, ' '.join(str(e).split())[:120]))
+                continue
+            (feitos if mudou else ja).append(recado if mudou else codigo)
     finally:
         fechar(conexao)
+
+    if varios:
+        recado = 'Desmarcados %d de %d produto(s).' % (len(feitos), len(codigos))
+        if ja:
+            recado += ' Já estavam desmarcados: %s.' % ', '.join(ja[:20])
+        if falhas:
+            recado += ' Ficaram de fora: %s.' % '; '.join(falhas[:10])
+        if feitos:
+            recado += ' Para voltar, marque a caixa de novo no cadastro do Digifarma.'
+    else:
+        recado = feitos[0][:-1] + ('. Para voltar, marque a caixa de novo no '
+                                   'cadastro do Digifarma.')
+    if not feitos:
+        return recado
 
     # o produto sai da conferência: a tela só reflete isso depois de
     # recalcular, e uma lista que ainda mostra o que foi desmarcado parece
     # que o pedido não funcionou
-    recado = ('%s: desmarcado %s. Para voltar, marque a caixa de novo no '
-              'cadastro do Digifarma.' % (nome[:40], ' e '.join(c.lower() for c in marcadas)))
     try:
         modo_auto(config)
     except Exception as e:

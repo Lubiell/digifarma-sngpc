@@ -1411,6 +1411,56 @@ def principal():
                 conferir('código de produto inválido é recusado (%r)' % ruim, False)
             except RuntimeError:
                 conferir('código de produto inválido é recusado (%r)' % ruim, not escritos)
+
+        # --- vários produtos num pedido (aba Controlados, "Desmarcar vários") ---
+        def banco_varios(_conexao, sql, parametros=()):
+            if 'WHERE PRODUTO_ID = ?' in sql:
+                cod = parametros[0]
+                if cod == 404:
+                    return []
+                return [{'PRODUTO_ID': cod, 'PRODUTO': 'PRODUTO %d' % cod,
+                         'REGISTRO_MS': '', 'PSICOTROPICO': 'N' if cod == 3 else 'S',
+                         'ANTIMICROBIANO': 'N'}]
+            if "= 'N'" in sql:
+                return [{'PRODUTO_ID': 1}]
+            raise AssertionError('consulta não simulada:\n' + sql[:120])
+        ag.consultar = banco_varios
+        escritos.clear(); ajustes.clear()
+        sincronizou = []
+        ag.modo_auto = lambda _config: sincronizou.append(1)
+        recado = ag.desmarcar_controlado(ligada, None, {
+            'produtoIds': '1,2,3,404,2', 'desmarcar': 'psicotropico', 'pedidoPor': 'jefferson'})
+        conferir('vários: desmarca cada produto marcado, uma vez cada',
+                 [p for _s, p in escritos] == [(1,), (2,)], escritos)
+        conferir('vários: cada produto fica registrado no histórico de ajustes',
+                 [a['produtoId'] for a in ajustes] == ['1', '2'], ajustes)
+        conferir('vários: a resposta conta e diz quem ficou de fora',
+                 'Desmarcados 2 de 4' in recado and '404' in recado
+                 and 'Já estavam desmarcados: 3' in recado, recado)
+        conferir('vários: sincroniza uma vez só, no fim', sincronizou == [1], sincronizou)
+
+        def trava(_c, sql, p=()):
+            if p == (2,):
+                raise Exception('lock conflict on no wait transaction')
+            escritos.append((sql, p))
+            return 1
+        ag.executar = trava
+        escritos.clear()
+        recado = ag.desmarcar_controlado(ligada, None, {
+            'produtoIds': ['1', '2'], 'desmarcar': 'ambos'})
+        conferir('vários: produto em uso em outro caixa não derruba os outros',
+                 [p for _s, p in escritos] == [(1,)] and 'lock conflict' in recado
+                 and 'Desmarcados 1 de 2' in recado, recado)
+        ag.executar = lambda _c, sql, p=(): escritos.append((sql, p)) or 1
+
+        for ruim in ('1,abc', '1 OR 1=1', ','.join(str(n) for n in range(400))):
+            escritos.clear()
+            try:
+                ag.desmarcar_controlado(ligada, None, {'produtoIds': ruim})
+                conferir('lista de produtos inválida é recusada inteira (%r)' % ruim[:20], False)
+            except RuntimeError:
+                conferir('lista de produtos inválida é recusada inteira (%r)' % ruim[:20],
+                         not escritos)
     finally:
         (ag.consultar, ag.executar, ag.conectar_firebird, ag.fechar,
          ag.modo_auto, ag.registrar_ajuste) = guardados

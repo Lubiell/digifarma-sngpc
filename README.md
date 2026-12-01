@@ -46,6 +46,7 @@ atende as três exigências.
 |---|---|
 | Situação | carimbo do último sincronismo, dados do último envio, botões que pedem ao agente |
 | Saldo | divergências entre o saldo do Digifarma e o inventário SNGPC vigente, com laboratório (pelo M.S., da tabela `laboratorios.json` gerada dos dados abertos da ANVISA por `ferramentas/gerar_laboratorios.py`), M.S., código de barras, lote e o detalhe de cada uma; no detalhe, o botão que desmarca psicotrópico/antimicrobiano no Digifarma (com a escrita ligada na aba Servidor, 60 minutos) |
+| Controlados | todo produto marcado como psicotrópico ou antimicrobiano no cadastro, com saldo e laboratório; um botão por produto e o **Desmarcar vários desta lista**, que marca vários de uma vez e manda um pedido só ao agente (o mesmo que o `ferramentas/desmarcar-controlados.bat` faz no servidor, sem precisar estar lá) |
 | XML | o que saiu no banco cruzado com o que subiu no XML, por registro M.S. + lote |
 | Vendas | controlado vendido sem receita escriturada ou sem lote — a causa clássica de recusa |
 | Aceites | marcar à mão o aceite ou a recusa de cada envio, com nome e horário |
