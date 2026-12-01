@@ -437,12 +437,11 @@ CONSULTAS = {
     # os dois evita decidir desmarcar olhando o número errado.
     "controlados_em_estoque": """
         SELECT P.PRODUTO_ID, P.PRODUTO, P.REGISTRO_MS, P.COD_BARRAS,
-               P.PSICOTROPICO, P.ANTIMICROBIANO, P.PROD_SALDO,
+               P.PSICOTROPICO, P.ANTIMICROBIANO, P.PROD_SALDO, P.PROD_ATIVO,
                (SELECT SUM({EXPRESSAO}) FROM LOTES L
                  WHERE L.PRODUTO_ID = P.PRODUTO_ID) AS SOMA_LOTES
           FROM PRODUTOS P
          WHERE {CONTROLADO}
-           AND ((P.PROD_ATIVO = 'S') OR (P.PROD_ATIVO IS NULL))
          ORDER BY P.PRODUTO
     """,
 
@@ -460,7 +459,7 @@ CONSULTAS = {
     # quem é controlado, para filtrar o inventário do SNGPC pelo mesmo
     # critério das vendas: PSICOTROPICO='S' OU ANTIMICROBIANO='S'
     "produtos_controlados": """
-        SELECT PRODUTO_ID, PRODUTO, REGISTRO_MS, PSICOTROPICO, ANTIMICROBIANO
+        SELECT PRODUTO_ID, PRODUTO, REGISTRO_MS, COD_BARRAS, PSICOTROPICO, ANTIMICROBIANO
           FROM PRODUTOS
     """,
 
@@ -1527,22 +1526,47 @@ def escolher_campo(campos, regras):
     return None
 
 
-def classes_dos_produtos(conexao):
+def classes_dos_produtos(conexao, barras=None):
     """Quem é controlado, pelo mesmo critério das vendas.
 
-    Devolve (controlados, conhecidos). O segundo conjunto existe para separar
-    "produto marcado como não controlado" de "produto que não está no
-    cadastro" — descartar os dois é diferente, e só o primeiro é seguro."""
-    controlados, conhecidos = set(), set()
+    Devolve (controlados, conhecidos, por_ms). O segundo conjunto existe para
+    separar "produto marcado como não controlado" de "produto que não está no
+    cadastro" — descartar os dois é diferente, e só o primeiro é seguro. O
+    terceiro acha o produto pelo M.S. quando o inventário vem sem PRODUTO_ID.
+    Recebendo o dicionário barras, preenche com o código de barras de cada um."""
+    controlados, conhecidos, nomes, por_ms = set(), set(), {}, {}
     for linha in consultar(conexao, CONSULTAS['produtos_controlados']):
         produto = texto(linha.get('PRODUTO_ID'))
         if not produto:
             continue
         conhecidos.add(produto)
-        if (texto(linha.get('PSICOTROPICO')).upper() == 'S'
-                or texto(linha.get('ANTIMICROBIANO')).upper() == 'S'):
+        nomes[produto] = texto(linha.get('PRODUTO'))
+        if barras is not None:
+            barras[produto] = texto(linha.get('COD_BARRAS'))
+        controlado = (texto(linha.get('PSICOTROPICO')).upper() == 'S'
+                      or texto(linha.get('ANTIMICROBIANO')).upper() == 'S')
+        if controlado:
             controlados.add(produto)
-    return controlados, conhecidos
+        # pelo M.S. inteiro e pelos 9 primeiros dígitos (empresa + produto,
+        # sem a apresentação): o cadastro guarda uma caixa e o SNGPC traz
+        # outra do mesmo remédio. Havendo dois, vale o controlado.
+        ms = so_digitos(linha.get('REGISTRO_MS'))
+        for chave in {ms, ms[:9]} if len(ms) >= 9 else ():
+            if controlado or chave not in por_ms:
+                por_ms[chave] = produto
+    return controlados, conhecidos, por_ms, nomes
+
+
+def produto_da_linha(linha, campo_produto, campo_ms, por_ms):
+    """PRODUTO_ID da linha do inventário; vindo vazio, o do cadastro pelo M.S.
+    O Anvisa.exe regrava a INVENTARIO_SNGPC e pode deixar o PRODUTO_ID em
+    branco — em 29/10 as 372 linhas vieram sem, e todas caíam em "sem
+    produto no cadastro", inclusive os controlados que o cadastro tem."""
+    produto = texto(linha.get(campo_produto)) if campo_produto else ''
+    if produto or not campo_ms:
+        return produto
+    ms = so_digitos(linha.get(campo_ms))
+    return (por_ms.get(ms) or por_ms.get(ms[:9]) or '') if ms else ''
 
 
 CLASSES = ('psicotropico', 'antimicrobiano')
@@ -1716,17 +1740,19 @@ def ler_inventario_anvisa(conexao):
     # fica: pode ser produto que o SNGPC tem e a farmácia não, que é
     # divergência de verdade e precisa aparecer.
     campo_produto = next((c for c in campos if c.strip().upper() == 'PRODUTO_ID'), None)
+    usados = {chave: escolher_campo(campos, regras)
+              for chave, regras in CAMPOS_INVENTARIO.items()}
     descartados = 0
     if campo_produto:
         try:
-            controlados, conhecidos = classes_dos_produtos(conexao)
+            controlados, conhecidos, por_ms, _ = classes_dos_produtos(conexao)
         except Exception as e:
             registrar('Não consegui ler as marcações de controlado: %s' % e)
-            controlados, conhecidos = set(), set()
+            controlados, conhecidos, por_ms = set(), set(), {}
         if conhecidos:
             mantidas = []
             for linha in linhas:
-                produto = texto(linha.get(campo_produto))
+                produto = produto_da_linha(linha, campo_produto, usados['ms'], por_ms)
                 if produto in conhecidos and produto not in controlados:
                     descartados += 1
                     continue
@@ -1738,8 +1764,6 @@ def ler_inventario_anvisa(conexao):
     else:
         registrar('INVENTARIO_SNGPC não tem PRODUTO_ID: não dá para filtrar por '
                   'controlado, o inventário entra inteiro.')
-    usados = {chave: escolher_campo(campos, regras)
-              for chave, regras in CAMPOS_INVENTARIO.items()}
     campo_ms, campo_lote = usados['ms'], usados['lote']
     campo_qtd, campo_desc, campo_data = usados['quantidade'], usados['descricao'], usados['data']
 
@@ -2671,6 +2695,10 @@ def listar_controlados(conexao, info):
             'antimicrobiano': anti,
             'saldo': round(numero(linha.get('SOMA_LOTES')), 3),
             'saldoProduto': round(numero(linha.get('PROD_SALDO')), 3),
+            # Cadastro inativo entrava nas vendas e não nesta lista: o
+            # Somalium vendido em 29/10 não aparecia aqui. Fica na lista,
+            # marcado, porque a venda dele vai para o SNGPC do mesmo jeito.
+            'inativo': texto(linha.get('PROD_ATIVO')).strip().upper() not in ('', 'S'),
         })
     return itens
 
@@ -2986,6 +3014,13 @@ def montar_inventario(conexao, config, data_inventario=None, usar_envio=False):
             irmao = lotes_por_ms.setdefault(ms_lote, {}).setdefault(
                 num_lote, {'lote': num_lote, 'digifarma': 0.0, 'sngpc': 0.0})
             irmao['sngpc'] = round(quantidade, 3)
+        # o movimento que ainda falta subir, por lote irmão: sem ele a tela
+        # mostra a foto (5) de um lote que hoje está em 4 na ANVISA e não
+        # consegue ver que o total da ANVISA bate com o saldo do balcão
+        for ms_lote, lotes in lotes_por_ms.items():
+            for num_lote, irmao in lotes.items():
+                # sempre presente (mesmo 0): é como a tela sabe que pode somar
+                irmao['pendente'] = round(movimento_pendente.get((ms_lote, num_lote), 0.0), 3)
 
         ja_na_anvisa = 0
         lotes_ja_na_anvisa = []
@@ -4387,6 +4422,15 @@ def publicar_vendas_recentes(config, db):
         # hora em hora para ver uma recusa é uma hora a mais de venda sendo
         # escriturada em cima de um envio que não passou
         retorno = retorno_sngpc(conexao)
+        # A lista de controlados saía só de hora em hora. Remédio de nota
+        # lançada hoje aparecia na aba Vendas e não na aba Controlados até a
+        # sincronização seguinte (Somalium, 29/10). O "mudou" abaixo
+        # segura a escrita quando nada mudou.
+        try:
+            controlados = listar_controlados(conexao, detectar_coluna_saldo(conexao, config))
+        except Exception as e:
+            registrar('Não consegui listar os controlados do cadastro: %s' % e)
+            controlados = None
     finally:
         fechar(conexao)
     # o arquivo de retorno chega quando a ANVISA responde, a qualquer hora:
@@ -4409,6 +4453,7 @@ def publicar_vendas_recentes(config, db):
                            ('retornoSngpc', retorno),
                            ('retornoArquivos', retorno_arquivos),
                            ('vendasSemReceita', sem_receita),
+                           ('controlados', controlados),
                            ('diagnostico', diagnostico)):
         if valor is None:      # a consulta falhou: não apaga o que está lá
             continue
@@ -4555,6 +4600,73 @@ CONFIG_REMOTO = {
     'modo_saldo': 'modo',
 }
 
+
+# O vigia que religa a ponte da cotação se ela cair. O SEMPRE_LIGADO.bat cria,
+# mas pede alguém no servidor. Em 06/11 a primeira rodada lá deixou o vigia
+# para depois, e ninguém volta ao servidor; o agente, que roda lá como
+# SYSTEM, cria sozinho com o modo /vigia, que não pergunta nada e, na
+# dúvida, não cria.
+VIGIA_PONTE = 'PonteCotacao_Vigia'
+URL_SEMPRE_LIGADO = REPO_CRU + '/SEMPRE_LIGADO.bat'
+
+
+def garantir_vigia_ponte(pasta=None, rodar=None, baixar=None, hoje=None):
+    """Cria o vigia da ponte se ainda não existe. Uma tentativa por dia.
+
+    Devolve o recado para o log, ou None quando não havia o que fazer.
+    Fora do Windows não faz nada (o teste injeta `rodar`)."""
+    if rodar is None and os.name != 'nt':
+        return None
+    import subprocess
+    rodar = rodar or subprocess.run
+    baixar = baixar or baixar_texto
+    pasta = pasta or PASTA
+    hoje = hoje or datetime.date.today().isoformat()
+    carimbo = os.path.join(pasta, 'vigia_ponte_tentado.txt')
+    try:
+        with open(carimbo, encoding='utf-8') as f:
+            if f.read().strip() == hoje:
+                return None
+    except OSError:
+        pass
+    # o carimbo vem antes de tudo: falha que se repete vira uma tentativa
+    # por dia, não uma por minuto
+    with open(carimbo, 'w', encoding='utf-8') as f:
+        f.write(hoje)
+    sem_janela = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    r = rodar(['schtasks', '/Query', '/TN', VIGIA_PONTE], capture_output=True,
+              timeout=30, stdin=subprocess.DEVNULL, creationflags=sem_janela)
+    if r.returncode == 0:
+        return None
+    bruto = baixar(URL_SEMPRE_LIGADO)
+    if '@echo off' not in bruto or '#== POWERSHELL ==' not in bruto:
+        raise RuntimeError('o SEMPRE_LIGADO.bat baixado não parece o arquivo certo')
+    bat = os.path.join(pasta, 'SEMPRE_LIGADO.bat')
+    # o cmd perde rótulo de goto com LF sozinho
+    with open(bat, 'w', encoding='cp1252', newline='') as f:
+        f.write(bruto.replace('\r\n', '\n').replace('\n', '\r\n'))
+    # saída para arquivo, não para pipe: se o PowerShell neto travar, o
+    # timeout mata o cmd e o run volta. Com pipe, o neto seguraria o pipe
+    # aberto e o run esperaria para sempre - e a fila pararia junto.
+    saida_arq = os.path.join(pasta, 'vigia_ponte_saida.txt')
+    try:
+        with open(saida_arq, 'wb') as saida_f:
+            r = rodar(['cmd', '/c', bat, '/vigia'], stdout=saida_f, stderr=subprocess.STDOUT,
+                      timeout=300, cwd=pasta, stdin=subprocess.DEVNULL, creationflags=sem_janela)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError('o SEMPRE_LIGADO.bat /vigia passou de 5 minutos') from None
+    finally:
+        try:
+            os.remove(bat)
+        except OSError:
+            pass
+    with open(saida_arq, 'rb') as f:
+        saida = f.read().decode('cp1252', errors='replace')
+    # só as linhas de veredito: a linha "ponte: <comando>" pode trazer
+    # argumento com chave, e não vai para o log
+    ditas = [l.strip() for l in saida.splitlines()
+             if re.search(r'ok: tarefa|PULEI|FALHOU|Nao achei|Escolha pulada|Vigia da ponte', l)]
+    return 'Vigia da ponte: ' + (' | '.join(ditas) if ditas else 'rodei, sem recado (código %s)' % r.returncode)
 
 def identidade_da_chave(config):
     """QUAL chave o agente está usando — o identificador dela, não ela.
@@ -6031,7 +6143,7 @@ def modo_buscar_xml(config, alvo='', so_lote=False):
         for l in outros:
             print(l)
         if p['lote'] and conta:
-            imprimir_conta_do_lote(conta)
+            imprimir_conta_do_lote(conta, cobertos)
         if p['lote'] and ficha is not None:
             imprimir_ficha_do_lote(ficha, conta, cobertos)
     return True
@@ -6140,15 +6252,23 @@ def imprimir_ficha_do_lote(ficha, conta_xml, cobertos):
         print('  para comparar daqui — confira esses no Relatório do site da ANVISA.')
 
 
-def conta_do_lote(movimentos):
+def conta_do_lote(movimentos, periodos=None):
     """Saldo do lote período a período, como a ANVISA soma: entrada entra,
     venda/perda/transferência sai. O mesmo período em dois XML (o arquivado e
-    o SNGPC.XML do último envio, ou um reenvio) conta uma vez só. Devolve
+    o SNGPC.XML do último envio, ou um reenvio) conta uma vez só. Período
+    que cabe dentro de outro maior também sai: é envio que não validou e o
+    Digifarma refez esticando o fim (30/10 a 02/11, depois 30/10 a 03/11...),
+    e o maior já leva o movimento do menor. `periodos` são todos os períodos
+    dos XML lidos, mesmo os em que o lote não se mexeu. Devolve
     ([(de, ate, entra, sai, saldo)], quantos repetidos saíram)."""
+    todos = set(periodos or ()) | {(de, ate) for de, ate, _, _, _ in movimentos}
+    cobertos = {(de, ate) for de, ate in todos
+                if any(d2 <= de and ate <= a2 and (d2, a2) != (de, ate)
+                       for d2, a2 in todos)}
     vistos, unicos = set(), []
     for de, ate, tipo, ms, qtd in movimentos:
         chave = (de, ate, tipo, ms, qtd)
-        if chave in vistos:
+        if chave in vistos or (de, ate) in cobertos:
             continue
         vistos.add(chave)
         unicos.append((de, ate, tipo, qtd))
@@ -6168,12 +6288,13 @@ def conta_do_lote(movimentos):
     return linhas, len(movimentos) - len(unicos)
 
 
-def imprimir_conta_do_lote(movimentos):
-    linhas, repetidos = conta_do_lote(movimentos)
+def imprimir_conta_do_lote(movimentos, periodos=None):
+    linhas, repetidos = conta_do_lote(movimentos, periodos)
     print()
     print('  CONTA DO LOTE PELOS XML (como a ANVISA soma: entrada entra, o resto sai)')
     print('  começa em 0 no primeiro XML lido: estoque de antes dele, do inventário,')
-    print('  não entra. Período repetido em dois XML conta uma vez.%s' % (
+    print('  não entra. Período repetido em dois XML conta uma vez, e período que')
+    print('  cabe dentro de um reenvio maior fica só no maior.%s' % (
         ' (%d repetido(s) tirado(s))' % repetidos if repetidos else ''))
     print('  %-25s %8s %8s %8s' % ('período', 'entrada', 'saída', 'saldo'))
     avisado = False
@@ -6804,6 +6925,7 @@ ARQUIVO_CACHE_API = os.path.join(PASTA, 'api_sngpc_cache.json')
 API_CONSULTA_MINUTOS = 50
 API_CONSULTAS_POR_VEZ = 25
 API_RECUO_HASH_HORAS = 24      # hash sem resposta válida espera um dia
+API_CACHE_GUARDA = 60          # envios fora dos alvos guardados no cache (o app recebe os 30 mais novos)
 API_RECUO_LOGIN_HORAS = 6      # login recusado: senha errada repetida trava a conta
 API_FOTO_JANELA_DIAS = 7       # envio de período mais antigo que isso não mexe no Saldo
 SITUACOES_FINAIS = ('validado', 'com_erro')
@@ -7011,8 +7133,18 @@ def atualizar_api_sngpc(conexao, config, chamar=None, agora=None):
                 alvos[hashes_do_arquivo(caminho)[formula]] = chave
             except (OSError, KeyError):
                 continue
-    # o cache guarda só o que ainda é alvo: sem isto ele cresceria um envio por dia
-    envios = {h: v for h, v in (cache.get('envios') or {}).items() if h in alvos}
+    # Envio já consultado continua no cache mesmo depois de sair dos alvos.
+    # 04/11: o Digifarma troca o HASH_ULT_ENVIO a cada envio (e o XML mais
+    # velho sai dos 20 arquivados); o envio de ontem, já validado, sumia do
+    # cache, do apiSngpc e da aba Aceites, que voltava a dizer "Pendente".
+    # O limite é por quantidade, os mais recentes, para não crescer sem fim.
+    guardados = {h: v for h, v in (cache.get('envios') or {}).items() if isinstance(v, dict)}
+    fora = sorted((h for h in guardados if h not in alvos),
+                  key=lambda h: (guardados[h].get('de') or '', guardados[h].get('transmissao') or ''),
+                  reverse=True)
+    for h in fora[:API_CACHE_GUARDA]:
+        alvos[h] = texto(guardados[h].get('arquivo'))
+    envios = {h: v for h, v in guardados.items() if h in alvos}
     cache['envios'] = envios
     falhas = {h: v for h, v in (cache.get('_falhas') or {}).items() if h in alvos}
     cache['_falhas'] = falhas
@@ -7274,8 +7406,19 @@ def zerar_negativos(config, db, pedido):
     É a única escrita com valor que não se escolhe: saldo negativo nunca é
     estoque, é lançamento errado, e o destino certo é sempre zero. Por isso
     ela é segura de fazer em lote — e por isso não aceita um valor vindo do
-    celular, que é onde um dedo errado viraria estoque inventado."""
+    celular, que é onde um dedo errado viraria estoque inventado.
+
+    Com `lote` (e `ms`), zera só as linhas daquele lote, com a grafia
+    exata: é o botão do detalhe do lote no app. O caso do 5O7408 (07/11):
+    três linhas em LOTES, uma em -1, e o total 9 contra 10 na prateleira.
+    O filtro por `texto` casa pedaço do nome ou do lote, e pegaria lote
+    alheio com número parecido."""
     alvo = texto(pedido.get('texto'))
+    lote_exato = texto(pedido.get('lote')).strip().upper()
+    ms_exato = so_digitos(pedido.get('ms'))
+    if lote_exato and not ms_exato:
+        # sem o M.S., o mesmo número de lote de outro produto entraria junto
+        raise RuntimeError('diga o M.S. do lote %s' % lote_exato)
     conexao = conectar_firebird(config)
     try:
         info = detectar_coluna_saldo(conexao, config)
@@ -7286,7 +7429,12 @@ def zerar_negativos(config, db, pedido):
                "JOIN PRODUTOS P ON (P.PRODUTO_ID = L.PRODUTO_ID) "
                "WHERE L.%s < 0" % (info['coluna'], info['coluna']))
         negativos = consultar(conexao, sql)
-        if alvo:
+        if lote_exato:
+            negativos = [l for l in negativos
+                         if texto(l.get('NUM_LOTE')).strip().upper() == lote_exato
+                         and so_digitos(l.get('REGISTRO_MS')) == ms_exato]
+            alvo = 'lote %s' % texto(pedido.get('lote')).strip()
+        elif alvo:
             chave = normalizar_texto(alvo)
             negativos = [l for l in negativos
                          if chave in normalizar_texto(l.get('PRODUTO'))
@@ -8063,6 +8211,14 @@ def modo_fila(config):
     except Exception as e:
         registrar('Não consegui avisar os aceites: %s' % e)
 
+    # a ponte da cotação mora no mesmo servidor: o vigia dela, uma vez
+    try:
+        recado = garantir_vigia_ponte()
+        if recado:
+            registrar(recado)
+    except Exception as e:
+        registrar('Não consegui criar o vigia da ponte: %s' % e)
+
     ref = db.reference('farmacia/comando')
     pedido = ref.get()
     if not pedido or pedido.get('estado') != 'pendente':
@@ -8301,6 +8457,24 @@ def modo_colunas(config, tabela):
         fechar(conexao)
 
 
+# colunas de LOTES que ajudam a ler uma linha crua no relatório --saldo,
+# quando existem nesta instalação
+COLUNAS_LINHA_CRUA = ('LOTE_ID', 'PRODUTO_ID', 'CAB_NOTA_ID', 'LOTE_FABRICACAO',
+                      'LOTE_VENCIMENTO', 'CANCELADO')
+
+
+def variantes_do_filtro(filtro):
+    """O texto procurado e as grafias com O trocado por 0 e vice-versa.
+    A ANVISA tem 5O7408 (letra O) e a tela do Digifarma mostra 507408:
+    procurar só uma grafia esconderia as linhas da outra."""
+    alvo = str(filtro or '').strip().upper()
+    variantes = [alvo]
+    for trocado in (alvo.replace('O', '0'), alvo.replace('0', 'O')):
+        if trocado not in variantes:
+            variantes.append(trocado)
+    return variantes
+
+
 def modo_conferir_saldo(config, filtro):
     """Mostra, para os lotes que casam com o texto, COMO o saldo foi apurado:
     as linhas cruas de LOTES, a soma de cada coluna candidata, as baixas e o
@@ -8316,11 +8490,25 @@ def modo_conferir_saldo(config, filtro):
         colunas = ['NUM_LOTE'] + candidatas
         if 'ENTRADA_SAIDA' in info['campos']:
             colunas.append('ENTRADA_SAIDA')
+        # para listar as linhas cruas: com a soma só, não dá para ver QUAL
+        # linha deixa o lote 1 abaixo da tela (bupropiona 5O7408, 06/11:
+        # 3 linhas somando 9, a tela Controle de Lotes mostrando 10)
+        extras = [c for c in COLUNAS_LINHA_CRUA if c in info['campos'] and c not in colunas]
+        colunas += extras
         sql = CONSULTAS['lotes_detalhe'].replace(
             '{COLUNAS}', ', '.join('L.%s' % c for c in colunas))
 
-        alvo = '%' + str(filtro or '').strip().upper() + '%'
-        linhas = consultar(conexao, sql, (alvo, alvo, alvo))
+        linhas, vistos = [], set()
+        for variante in variantes_do_filtro(filtro):
+            alvo = '%' + variante + '%'
+            for linha in consultar(conexao, sql, (alvo, alvo, alvo)):
+                marca = linha.get('LOTE_ID')
+                if marca is None:
+                    marca = tuple(sorted((k, str(v)) for k, v in linha.items()))
+                if marca in vistos:
+                    continue
+                vistos.add(marca)
+                linhas.append(linha)
         if not linhas:
             print('Nenhum lote casa com "%s".' % filtro)
             return False
@@ -8333,8 +8521,10 @@ def modo_conferir_saldo(config, filtro):
                 'produto': texto(linha.get('PRODUTO')), 'linhas': 0,
                 'entradas': 0.0, 'saidas': 0.0,
                 'colunas': dict.fromkeys(candidatas, 0.0),
+                'cruas': [],
             })
             grupo['linhas'] += 1
+            grupo['cruas'].append(linha)
             saida = texto(linha.get('ENTRADA_SAIDA')).upper() == 'S'
             for c in candidatas:
                 grupo['colunas'][c] += numero(linha.get(c))
@@ -8362,6 +8552,12 @@ def modo_conferir_saldo(config, filtro):
                   % (g['linhas'], g['entradas'], g['saidas']))
             print('  somas por coluna: %s'
                   % ', '.join('%s=%g' % (c, v) for c, v in g['colunas'].items()))
+            mostrar = [c for c in colunas if c != 'NUM_LOTE']
+            for crua in g['cruas'][:30]:
+                print('    linha: lote %s  %s' % (
+                    texto(crua.get('NUM_LOTE')) or '—',
+                    '  '.join('%s=%s' % (c, '—' if crua.get(c) is None else texto(crua.get(c)))
+                              for c in mostrar)))
             baixado = baixas.get(chave, 0.0)
             # a conta aqui tem que ser a MESMA de montar_expressao_saldo:
             # no modo 'saldo' a linha de saída não é saldo e fica de fora
@@ -8674,6 +8870,21 @@ FOLHA_ESTILO = """
 """
 
 
+def resumo_vendas_do_dia(movimentos):
+    """Uma linha no topo da folha: as vendas de hoje já estão na conta.
+    Quem confere de manhã precisa ver isso antes de marcar falta na
+    prateleira por uma caixa que saiu no balcão há uma hora."""
+    hoje = datetime.date.today().isoformat()
+    vendas = [m for m in movimentos if m.get('tipo') == 'vendas']
+    de_hoje = [m for m in vendas if texto(m.get('data'))[:10] == hoje]
+    if not vendas:
+        return 'Nenhuma venda desde o último envio: a foto do SNGPC vale como está.'
+    return ('Vendas já descontadas no Esperado: %d lançamento(s) desde o último '
+            'envio, %d de hoje (%g unidade(s) hoje).' % (
+                len(vendas), len(de_hoje),
+                sum(numero(m.get('quantidade')) for m in de_hoje)))
+
+
 def escapar_html(valor):
     return (texto(valor).replace('&', '&amp;').replace('<', '&lt;')
             .replace('>', '&gt;').replace('"', '&quot;'))
@@ -8982,9 +9193,13 @@ def modo_comparacao(config, filtro=''):
 <html lang="pt-BR"><head><meta charset="utf-8">
 <title>Conferência Digifarma × SNGPC</title>
 <style>%s</style></head><body>
+<p class="naoimprime"><button type="button" onclick="window.print()"
+style="font-size:15px;padding:10px 16px">Imprimir ou salvar em PDF</button>
+<span class="sub">No celular: Imprimir &rarr; Salvar como PDF.</span></p>
 <h1>Conferência Digifarma &times; SNGPC</h1>
 <p class="sub">Inventário do SNGPC de %s &middot; último envio em %s &middot;
 saldo por LOTES.%s &middot; gerado em %s</p>
+<p class="sub"><strong>%s</strong></p>
 %s
 %s
 <p class="aviso"><strong>Medicamento com lote negativo &mdash; o que fazer com a
@@ -9016,6 +9231,7 @@ de conferir a prateleira.</p>
         br(envio.get('data')) if envio.get('data') else '(sem data)',
         escapar_html(inventario.get('colunaSaldo', '?')),
         datetime.datetime.now().strftime('%d/%m/%Y %H:%M'),
+        escapar_html(resumo_vendas_do_dia(movimentos)),
         ('<p class="aviso"><strong>Fora desta folha:</strong> %s. '
          'Não são divergência de estoque e nenhuma contagem os resolve — '
          'são acerto no cadastro do Digifarma. Use --negativos e --tarefas.</p>'
@@ -9574,21 +9790,13 @@ def classificar_inventario_anvisa(conexao):
               for chave, regras in CAMPOS_INVENTARIO.items()}
     campo_produto = next((c for c in campos if c.strip().upper() == 'PRODUTO_ID'), None)
 
-    nomes, controlados, conhecidos = {}, set(), set()
+    nomes, controlados, conhecidos, por_ms, barras = {}, set(), set(), {}, {}
     if campo_produto:
-        for linha in consultar(conexao, CONSULTAS['produtos_controlados']):
-            produto = texto(linha.get('PRODUTO_ID'))
-            if not produto:
-                continue
-            conhecidos.add(produto)
-            nomes[produto] = texto(linha.get('PRODUTO'))
-            if (texto(linha.get('PSICOTROPICO')).upper() == 'S'
-                    or texto(linha.get('ANTIMICROBIANO')).upper() == 'S'):
-                controlados.add(produto)
+        controlados, conhecidos, por_ms, nomes = classes_dos_produtos(conexao, barras)
 
     grupos = {'entram': [], 'fora': [], 'semCadastro': []}
     for linha in linhas:
-        produto = texto(linha.get(campo_produto)) if campo_produto else ''
+        produto = produto_da_linha(linha, campo_produto, usados['ms'], por_ms)
         if not campo_produto:
             nome = 'entram'
         elif produto in controlados:
@@ -9599,7 +9807,7 @@ def classificar_inventario_anvisa(conexao):
             nome = 'semCadastro'
         grupos[nome].append((produto, linha))
 
-    return dict(grupos, total=len(linhas), usados=usados, nomes=nomes,
+    return dict(grupos, total=len(linhas), usados=usados, nomes=nomes, barras=barras,
                 temProdutoId=bool(campo_produto))
 
 
@@ -9733,6 +9941,7 @@ def modo_inventario(config):
         return False
 
     usados, nomes = grupos['usados'], grupos.get('nomes', {})
+    barras = grupos.get('barras', {})
     print('INVENTARIO_SNGPC — %d linha(s)' % grupos['total'])
     print('colunas usadas: %s\n' % ', '.join(
         '%s=%s' % (k, v) for k, v in sorted(usados.items()) if v))
@@ -9746,15 +9955,14 @@ def modo_inventario(config):
     def mostrar(titulo, grupo, explicacao):
         print('%s: %d' % (titulo, len(grupo)))
         print('  %s' % explicacao)
-        for produto, linha in grupo[:40]:
-            print('     cód %-8s %-38s M.S. %-18s lote %-14s %g' % (
+        for produto, linha in grupo:
+            print('     cód %-8s %-38s EAN %-14s M.S. %-18s lote %-14s %g' % (
                 produto or '—',
                 (nomes.get(produto) or texto(linha.get(usados['descricao'])) or '—')[:38],
+                barras.get(produto) or '—',
                 formatar_ms(linha.get(usados['ms'])),
                 texto(linha.get(usados['lote'])) or '—',
                 numero(linha.get(usados['quantidade']))))
-        if len(grupo) > 40:
-            print('     ... e mais %d' % (len(grupo) - 40))
         print('')
 
     mostrar('ENTRAM na comparação (controlados)', entram,

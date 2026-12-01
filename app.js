@@ -861,6 +861,26 @@ function saldoDoProduto(i) {
     ? Number(c.saldoProduto) : null;
 }
 
+/* Total da ANVISA hoje para o M.S. inteiro: foto + movimento pendente de
+   cada lote. So da para somar quando o agente manda o pendente dos irmaos
+   (agente novo) ou quando nenhum irmao tem saldo; senao, null. 06/11:
+   bupropiona 5O7408 10 + 5J2215 4 = 14 = balcao, e o app culpava a ANVISA. */
+function anvisaHojeDoMs(i) {
+  const lotes = comoLista(i.lotesDoMs);
+  if (!lotes.length) return null;
+  const temPendente = lotes.some((l) => l.pendente !== undefined);
+  let total = 0;
+  for (const l of lotes) {
+    if (l.lote === i.lote) {
+      total += Number(i.esperadoSngpc ?? i.saldoSngpc ?? 0);
+    } else {
+      if (!temPendente && Number(l.sngpc || 0)) return null;
+      total += Number(l.sngpc || 0) + Number(l.pendente || 0);
+    }
+  }
+  return Math.round(total * 1000) / 1000;
+}
+
 function detalheDoSaldo(i, dif) {
   const movimento = Number(i.movimentoDesdeEnvio || 0);
   const produto = saldoDoProduto(i) ?? (i.saldoProduto !== undefined ? Number(i.saldoProduto) : null);
@@ -885,10 +905,19 @@ function detalheDoSaldo(i, dif) {
   ];
   comoLista(i.lotesDoMs).forEach((l) => {
     if (l.lote !== i.lote) {
+      const pend = Number(l.pendente || 0);
       pares.push(['Outro lote deste M.S.: ' + l.lote, 'Digifarma ' + Number(l.digifarma || 0)
-        + ' · SNGPC ' + Number(l.sngpc || 0)]);
+        + ' · SNGPC ' + Number(l.sngpc || 0)
+        + (pend ? ' (esperado hoje ' + (Number(l.sngpc || 0) + pend) + ')' : '')]);
     }
   });
+  const anvisaHoje = anvisaHojeDoMs(i);
+  if (anvisaHoje !== null && produto !== null && produto !== totalLotes) {
+    pares.push(['Total do M.S. na ANVISA hoje (todos os lotes)', anvisaHoje]);
+    pares.push(['Soma dos lotes no Digifarma', totalLotes]);
+  }
+  const balcaoBateAnvisa = anvisaHoje !== null && produto !== null
+    && produto === anvisaHoje && produto !== totalLotes;
   if (i.motivo === 'lote_em_dois_ms') {
     pares.push(['Outro M.S. com este lote', i.outroMs]);
     pares.push(['Total do lote no Digifarma', i.totalDigifarmaLote]);
@@ -907,6 +936,15 @@ function detalheDoSaldo(i, dif) {
     nota.textContent = 'Na tela do balcão o produto está zerado, e na ANVISA também: os dois batem. '
       + 'O saldo ' + totalLotes + ' é resto na tabela de lotes do Digifarma, que não acompanhou a baixa. '
       + 'Não é divergência com a ANVISA: não mexa na escrituração.';
+  } else if (balcaoBateAnvisa) {
+    const falta = produto - totalLotes;
+    nota.textContent = 'A ANVISA está certa: o total dela hoje (' + anvisaHoje + ') é igual ao saldo do '
+      + 'produto no balcão (' + produto + '). A diferença está no saldo por lote que o agente lê da '
+      + 'tabela LOTES: soma ' + totalLotes + ', ' + Math.abs(falta) + (falta > 0 ? ' a menos' : ' a mais')
+      + ' que o saldo do produto. Abra o Controle de Lotes do produto no Digifarma: se ele mostrar '
+      + 'os lotes somando ' + produto + ', o estoque está certo e o erro é da leitura do agente; '
+      + 'use "Investigar este lote no servidor" para ver as linhas cruas. Não mexa na escrituração '
+      + 'nem desmarque o controlado.';
   } else if (trocado) {
     const q = Number(i.saldoDigifarma || 0) || Number(i.saldoSngpc || 0);
     const [noDigi, naAnvisa] = Number(i.saldoDigifarma || 0) ? [i.lote, trocado.lote] : [trocado.lote, i.lote];
@@ -935,6 +973,17 @@ function detalheDoSaldo(i, dif) {
     b.onclick = () => pedirDesmarcar(i);
     d.appendChild(b);
   }
+  // Linha negativa escondida num lote de total positivo (5O7408, 07/11:
+  // linhas -1, 10 e 0 somando 9 com 10 na prateleira). A lista nao sabe
+  // das linhas, entao o botao fica em todo lote do cadastro; sem linha
+  // negativa o agente responde que nao havia o que zerar. Sem M.S. nao:
+  // o mesmo numero de lote de outro produto seria zerado junto.
+  if (i.codigo && i.lote && i.ms) {
+    const b = criar('button', 'botao botao-perigo');
+    b.textContent = 'Zerar linha negativa deste lote no Digifarma';
+    b.onclick = () => pedirZerarNegativo(i);
+    d.appendChild(b);
+  }
   return d;
 }
 
@@ -957,20 +1006,50 @@ function investigarLote(i) {
 /* Desmarcar psicotropico/antimicrobiano de UM produto, pelo agente. E a
    caixa do cadastro do Digifarma, feita do celular: o produto sai do SNGPC.
    So com a escrita liberada (aba Servidor), que se fecha sozinha. */
-function avisarEscritaDesligada() {
-    abrirModal({
-      titulo: 'Escrita no Digifarma desligada',
-      corpo: (() => {
-        const p = criar('p', 'sublinha');
-        p.textContent = 'Para desmarcar, ligue a escrita na aba Servidor, bloco "Escrita no '
-          + 'Digifarma". Ela vale 60 minutos e depois se fecha sozinha.';
-        return p;
-      })(),
-      acoes: [
-        { texto: 'Fechar', aoClicar: fecharModal },
-        { texto: 'Ir para Servidor', estilo: 'botao-principal', aoClicar: () => { fecharModal(); irPara('servidor'); } }
-      ]
-    });
+function escritaDesligada(paraQue) {
+  if (estado.inventario?.escrita?.ligada) return false;
+  abrirModal({
+    titulo: 'Escrita no Digifarma desligada',
+    corpo: (() => {
+      const p = criar('p', 'sublinha');
+      p.textContent = 'Para ' + paraQue + ', ligue a escrita na aba Servidor, bloco "Escrita no '
+        + 'Digifarma". Ela vale 60 minutos e depois se fecha sozinha.';
+      return p;
+    })(),
+    acoes: [
+      { texto: 'Fechar', aoClicar: fecharModal },
+      { texto: 'Ir para Servidor', estilo: 'botao-principal', aoClicar: () => { fecharModal(); irPara('servidor'); } }
+    ]
+  });
+  return true;
+}
+
+/* Zerar a linha negativa de UM lote (M.S. + lote exatos), pelo agente.
+   Saldo negativo nunca e estoque: o destino e sempre zero, entao nao se
+   digita valor. O acerto e interno e NAO sobe ao SNGPC: serve quando a
+   prateleira bate com o esperado da ANVISA e o errado e o Digifarma. */
+function pedirZerarNegativo(i) {
+  if (escritaDesligada('zerar')) return;
+  const p = criar('p', 'sublinha');
+  p.textContent = 'Lote ' + i.lote + ' de ' + (i.descricao || 'produto') + ': o agente põe em zero '
+    + 'só as linhas deste lote que estão abaixo de zero na tabela de lotes. O acerto é interno e '
+    + 'não vai ao SNGPC. Use quando a prateleira bate com o esperado da ANVISA e o Digifarma '
+    + 'mostra a menos. Se a prateleira tem menos, o certo é lançar perda, que é transmitida.';
+  abrirModal({
+    titulo: 'Zerar linha negativa no Digifarma',
+    corpo: p,
+    acoes: [
+      { texto: 'Cancelar', aoClicar: fecharModal },
+      { texto: 'Zerar', estilo: 'botao-perigo', aoClicar: () => {
+        fecharModal();
+        gravarPedido({
+          acao: 'zerar_negativos', ms: String(i.ms), lote: String(i.lote),
+          pedidoEm: agora(), pedidoPor: estado.operador, estado: 'pendente'
+        }).then((ok) => ok && avisar('Pedido enviado. O agente zera na próxima passagem dele; a resposta aparece na aba Servidor.'))
+          .catch((e) => avisar('O Firebase recusou o pedido: ' + (e.message || e)));
+      } }
+    ]
+  });
 }
 
 function seletorDeMarca(sugerido) {
@@ -988,7 +1067,7 @@ function seletorDeMarca(sugerido) {
 }
 
 function pedirDesmarcar(i, sugerido) {
-  if (!estado.inventario?.escrita?.ligada) { avisarEscritaDesligada(); return; }
+  if (escritaDesligada('desmarcar')) return;
   const corpo = criar('div');
   const p = criar('p', 'sublinha');
   p.textContent = (i.descricao || 'Produto') + ' (código ' + i.codigo + '). Desmarcado, o produto '
@@ -1018,7 +1097,7 @@ function pedirDesmarcar(i, sugerido) {
    fazia no servidor, pelo mesmo caminho do botao de um produto (agente, escrita
    liberada, registro em farmacia/ajustes). */
 function pedirDesmarcarVarios() {
-  if (!estado.inventario?.escrita?.ligada) { avisarEscritaDesligada(); return; }
+  if (escritaDesligada('desmarcar')) return;
   const itens = controladosVisiveis();
   if (!itens.length) { avisar('Nenhum produto nesta lista.'); return; }
   const corpo = criar('div');
@@ -1074,7 +1153,8 @@ function pedirDesmarcarVarios() {
    Espelha a aba Saldo na forma: mesma linha expansivel, mesma busca,
    mesmo detalhe. Muda o que lista — ali e quem DIVERGE da ANVISA,
    aqui e todo controlado do cadastro que tem saldo no Digifarma,
-   divergindo ou nao. Os de saldo zero ficam de fora (temSaldo).
+   divergindo ou nao. Os de saldo zero ficam de fora (temSaldo): a
+   farmacia pediu assim em 29/10, mesmo o vendido hoje que zerou.
 
    Duas listas separadas, escolhidas pelos botoes: Controlados
    (PSICOTROPICO='S') e Antimicrobianos (ANTIMICROBIANO='S'). Produto
@@ -1157,7 +1237,9 @@ function pintarControlados() {
         c.ms && 'M.S. ' + c.ms,
         c.ean && 'EAN ' + c.ean
       ],
-      tarja: [classeDoControlado(c), 'saldo ' + saldo],
+      tarja: [classeDoControlado(c),
+        'saldo ' + saldo + (c.inativo ? ' · cadastro inativo' : '')
+          + (c.ms ? '' : ' · SEM M.S.: não vai ao SNGPC')],
       tarjaClasse: saldo > 0 ? 'sobra' : 'falta',
       detalhe: detalheDoControlado(c, saldo, outro)
     }));
@@ -1178,6 +1260,7 @@ function detalheDoControlado(c, saldo, outro) {
     ['Código de barras', c.ean],
     ['Psicotrópico', c.psicotropico ? 'SIM' : 'não'],
     ['Antimicrobiano', c.antimicrobiano ? 'SIM' : 'não'],
+    ['Cadastro', c.inativo ? 'INATIVO no Digifarma' : 'ativo'],
     ['Saldo pela soma dos lotes', saldo],
     ['Saldo do produto (PROD_SALDO)', outro]
   ]);
@@ -1662,6 +1745,7 @@ const ACOES_SERVIDOR = [
 ];
 
 const RELATORIOS_SERVIDOR = [
+  ['comparacao', 'Comparação (folha e PDF)'],
   ['resumo', 'Resumo'], ['pendentes', 'Pendentes'], ['ponteiro', 'Ponteiro'],
   ['tarefas', 'Tarefas'], ['negativos', 'Negativos'], ['inventario', 'Inventario'],
   ['login_sngpc', 'Login SNGPC'], ['retorno_anvisa', 'Retorno ANVISA'],
@@ -1862,7 +1946,27 @@ function pintarRelatorio() {
   $('relatorio').textContent = r.texto;
   const copiar = $('copiar-relatorio');
   if (copiar) copiar.onclick = () => copiarTexto(r.texto);
+  pintarFolha(r);
   bloco.hidden = false;
+}
+
+/* A folha de conferencia chega pronta do agente, em HTML. Abre numa aba
+   propria, onde o botao do topo dela chama a impressao do aparelho - e e
+   ali que o celular oferece "Salvar como PDF". */
+function pintarFolha(r) {
+  const botao = $('folha-relatorio');
+  if (!botao) return;
+  botao.hidden = !(r.html || r.htmlGrande);
+  botao.onclick = () => {
+    if (!r.html) {
+      avisar('A folha ficou grande demais para o app. Filtre por um medicamento ou abra o arquivo comparacao_*.html no servidor.', 6000);
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([r.html], { type: 'text/html;charset=utf-8' }));
+    const aba = window.open(url, '_blank');
+    if (!aba) avisar('O navegador bloqueou a nova aba. Permita pop-ups para este site e toque de novo.', 6000);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
 }
 
 /* No celular a caixa do relatorio corta o texto e rolar dentro dela para
@@ -2437,5 +2541,5 @@ if (location.protocol === 'file:') {
 /* exposto para o teste de fumaça */
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { normalizar, combina, dataBR, estado, controladosVisiveis, pintarPonteiroSugerido, vendasPorDia,
-    pintarComando, pintarRelatorio, retornoSemResposta, detalheDoSaldo, pintarConfiancaDoSaldo, gravarPedido, pintarSaldo, envioDaApi, linhaDaApi, textoDaAtualizacao, textoXmlRede, hashesDoTexto, envioDaApiPelaData, reenvioAceito, pintarAceites, datasDeEnvio, pintarRetornos, chaveDoPedido, envioDaApi, avisarDadoVelho, pintarRelatorio, comoLista, datasBR, temSaldo, doGrupo, html };
+    pintarComando, pintarRelatorio, retornoSemResposta, detalheDoSaldo, pintarConfiancaDoSaldo, gravarPedido, pintarSaldo, envioDaApi, linhaDaApi, textoDaAtualizacao, textoXmlRede, hashesDoTexto, envioDaApiPelaData, reenvioAceito, pintarAceites, datasDeEnvio, pintarRetornos, chaveDoPedido, envioDaApi, avisarDadoVelho, pintarRelatorio, comoLista, datasBR, temSaldo, doGrupo, pintarControlados, html };
 }
