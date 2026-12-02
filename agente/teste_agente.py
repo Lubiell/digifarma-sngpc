@@ -2806,6 +2806,98 @@ def principal():
     finally:
         ag.consultar, ag.conectar_firebird, ag.fechar = guardados_inv
 
+    # --- sessão do site do SNGPC (etapa 1 da spec de 02/12, só leitura) ---
+    perfil = os.path.join(pasta, 'scoped_dir1_2')
+    os.makedirs(perfil, exist_ok=True)
+    with open(os.path.join(perfil, 'DevToolsActivePort'), 'w', encoding='utf-8') as f:
+        f.write('51234\n/devtools/browser/x\n')
+
+    class Rodado:
+        stdout = ('"C:\\chrome.exe" --type=renderer --remote-debugging-port=0\n'
+                  '"C:\\chrome.exe" --remote-debugging-port=0 --user-data-dir="%s" data:,\n'
+                  '"C:\\chrome.exe" --remote-debugging-port=9333\n'
+                  '"C:\\chrome.exe" --no-first-run\n' % perfil).encode('utf-8')
+    portas = ag.portas_do_chrome(rodar=lambda *a, **k: Rodado(), temp_glob=[])
+    conferir('sessão: porta pela linha do Chrome e pelo DevToolsActivePort, sem processo filho',
+             [p for p, _ in portas] == [51234, 9333], portas)
+
+    def sem_ps(*a, **k):
+        raise OSError('sem powershell')
+    portas = ag.portas_do_chrome(rodar=sem_ps, temp_glob=[os.path.join(pasta, 'scoped_dir*')])
+    conferir('sessão: sem PowerShell acha a porta no perfil temporário',
+             [p for p, _ in portas] == [51234], portas)
+
+    import socket
+    a_lado, b_lado = socket.socketpair()
+    try:
+        quadro = ag.ws_quadro('{"id": 1}', mascara=b'\x01\x02\x03\x04')
+        conferir('sessão: quadro WebSocket do cliente sai mascarado',
+                 quadro[:2] == b'\x81\x89' and quadro[2:6] == b'\x01\x02\x03\x04'
+                 and quadro[6:] != b'{"id": 1}', quadro)
+        longo = 'x' * 70000
+        # servidor: ping, depois a mensagem em dois pedaços (texto + continuação)
+        b_lado.sendall(b'\x89\x00' + b'\x01\x7e' + (35000).to_bytes(2, 'big') + longo[:35000].encode()
+                       + b'\x80\x7e' + (35000).to_bytes(2, 'big') + longo[35000:].encode())
+        recebido = ag.ws_receber(a_lado)
+        b_lado.settimeout(2)
+        pong = b_lado.recv(6)
+        conferir('sessão: WebSocket junta continuação e responde o ping',
+                 recebido == longo and pong[:2] == b'\x8a\x80', (len(recebido), pong))
+    finally:
+        a_lado.close()
+        b_lado.close()
+    try:
+        ag.cdp_avaliar('ws://10.0.0.5:9222/devtools/page/1', '1')
+        fora = False
+    except RuntimeError:
+        fora = True
+    conferir('sessão: só conversa com Chrome deste computador', fora)
+
+    hash_a, hash_b = 'A' * 32, 'B' * 32
+    abas = json.dumps([
+        {'type': 'page', 'url': 'https://sngpc.anvisa.gov.br/Menu.asp?token=SEGREDO1',
+         'title': 'SNGPC', 'webSocketDebuggerUrl': 'ws://127.0.0.1:51234/devtools/page/1'},
+        {'type': 'service_worker', 'url': 'https://x'}])
+
+    def rodar_sessao(valor, portas=((51234, 'teste'),), lista=abas):
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            r = ag.sessao_do_site(portas=list(portas), get=lambda url: (200, lista),
+                                  avaliar=lambda ws, js: json.dumps(valor))
+        return r, saida.getvalue()
+    r, texto_saida = rodar_sessao(None, portas=())
+    conferir('sessão: sem Chrome de depuração manda rodar com o Anvisa.exe aberto',
+             r['portas'] == 0 and 'Anvisa.exe ABERTO' in texto_saida, texto_saida)
+    r, texto_saida = rodar_sessao(None, lista=json.dumps([{'type': 'page', 'url': 'https://www.google.com/'}]))
+    conferir('sessão: aba de outro site não é lida',
+             not r['abaDoSite'] and 'Nenhuma aba aberta' in texto_saida, texto_saida)
+    r, texto_saida = rodar_sessao({'frames': 2, 'linksStatus': 1, 'linkJavascript': True,
+                                   'hashesNaTela': 0, 'relatorio': None})
+    conferir('sessão: link por javascript diz que a etapa 2 teria de ser diferente',
+             'comando javascript' in texto_saida, texto_saida)
+    r, texto_saida = rodar_sessao({'frames': 3, 'linksStatus': 1, 'hashesNaTela': 0,
+                                   'relatorio': {'http': 200, 'caminho': '/Status.asp?x=' + hash_a,
+                                                 'hashes': 6, 'ultimaData': '2026-12-01'}})
+    conferir('sessão: relatório lido pela sessão mostra contagem e data, sem hash nem consulta',
+             '6 envio(s) com hash' in texto_saida and '01/12/2026' in texto_saida
+             and 'Deu certo' in texto_saida and hash_a not in texto_saida
+             and 'SEGREDO1' not in texto_saida and 'https://sngpc.anvisa.gov.br/Menu.asp ·' in texto_saida
+             and '1 aba(s)' in texto_saida, texto_saida)
+    r, texto_saida = rodar_sessao({'frames': 1, 'linksStatus': 1, 'hashesNaTela': 0,
+                                   'relatorio': {'http': 200, 'caminho': '/Detalhe/' + hash_b,
+                                                 'hashes': 1, 'ultimaData': ''}})
+    conferir('sessão: hash no caminho do relatório também é escondido',
+             hash_b not in texto_saida and '/Detalhe/***' in texto_saida, texto_saida)
+    r, texto_saida = rodar_sessao(None, lista=json.dumps([
+        {'type': 'page', 'url': 'https://xsngpc.anvisa.gov.br/', 'webSocketDebuggerUrl': 'ws://127.0.0.1:1/x'}]))
+    conferir('sessão: domínio parecido não passa por aba do site', not r['abaDoSite'], texto_saida)
+    conferir('sessão: o JavaScript só lê (fetch GET, sem clique nem navegação)',
+             'fetch(' in ag.JS_SESSAO and '.click(' not in ag.JS_SESSAO
+             and 'location.href =' not in ag.JS_SESSAO and 'method' not in ag.JS_SESSAO
+             and 'cookie' not in ag.JS_SESSAO.lower())
+    erro = ag.limpar_texto_erro(RuntimeError('falhou ' + hash_b))
+    conferir('sessão: erro não mostra hash', hash_b not in erro, erro)
+
     shutil.rmtree(pasta, ignore_errors=True)
     print('\n%s\n' % ('%d falha(s)' % len(falhas) if falhas else 'Tudo passou.'))
     return 1 if falhas else 0
