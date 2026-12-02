@@ -1913,6 +1913,11 @@ def principal():
                  [e['arquivo'] for e in publicado['envios']] == ['2026-10-08', '2026-10-15']
                  and all(e['situacao'] == 'validado' for e in publicado['envios'])
                  and publicado['formulaDoHash'] == 'MD5 do XML', publicado)
+        conferir('API: publica o envio do hash do Digifarma, sem o hash',
+                 publicado['envioDoDigifarma'] == {'de': '2026-10-07', 'ate': '2026-10-07',
+                                                   'transmissao': '2026-10-08T17:00:07',
+                                                   'situacao': 'validado'}
+                 and hash_digifarma not in json.dumps(publicado), publicado['envioDoDigifarma'])
         conferir('API: o que sobe para o app não leva hash nem segredo',
                  not any(x in json.dumps(publicado) for x in (hash_digifarma, hash_15, SENHA, EMAIL, CNPJ, TOKEN)),
                  publicado)

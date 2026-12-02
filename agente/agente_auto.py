@@ -7106,6 +7106,9 @@ def atualizar_api_sngpc(conexao, config, chamar=None, agora=None):
         return
     email, senha, cnpj = cred.get('email'), cred.get('senha'), so_digitos(cred.get('cnpj'))
     hash_envio = dict(cred.get('hashes', [])).get(coluna_hash_do_envio(colunas_hash)) or ''
+    # qual envio o Digifarma diz ser o último: se ele ficar para trás dos XML
+    # arquivados, o hash parou (08/10 e de novo em 26/11) e o app avisa
+    cache['_doDigifarma'] = texto(hash_envio).strip().upper()
     if not (email and senha and cnpj):
         cache['_erro'] = 'sem e-mail, senha ou CNPJ no Digifarma'
         gravar_cache_api(cache)
@@ -7248,7 +7251,20 @@ def envios_da_api_em_cache(cache=None):
         'formulaDoHash': NOME_FORMULA.get(cache.get('_formula') or '', ''),
         'erro': cache.get('_erro', ''),
         'envios': envios[-30:],
+        'envioDoDigifarma': envio_do_digifarma(cache),
     }
+
+
+def envio_do_digifarma(cache):
+    """Período e transmissão do envio cujo hash o Digifarma guarda como o
+    último, sem o hash. {} quando não há hash ou a API não respondeu por ele.
+    O app compara com os XML arquivados para dizer que o hash parou: em
+    02/12 os envios de 27/11 e 01/12 ficaram pendentes sem aviso nenhum,
+    porque o hash estava no de 26/11, já aceito, e não sobrava o que consultar."""
+    envio = (cache.get('envios') or {}).get(cache.get('_doDigifarma') or '')
+    if not isinstance(envio, dict):
+        return {}
+    return {k: envio.get(k, '') for k in ('de', 'ate', 'transmissao', 'situacao')}
 
 
 def foto_sem_envio_validado(inventario_em, foto_hora, envios):
