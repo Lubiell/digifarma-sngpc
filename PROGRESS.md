@@ -113,6 +113,17 @@ vez no servidor antes do primeiro módulo (`consultas.py`).
   for Pro; imprime o comando do Termux e grava `acesso_remoto_*.txt`.
   Opção `R` no FARMACIA.bat e no menu.ps1.
 
+- 02/12: envios de 27/11 e 01/12 PENDENTES no app, aceitos no site: o
+  HASH_ULT_ENVIO parou no envio de 26/11 (de novo, como em 08/10). PR #82: a
+  aba Aceites avisa quando o hash fica para trás dos XML arquivados. Spec
+  docs/specs/2026-12-02-aceite-sem-hash-do-digifarma.md: a farmácia aprovou a
+  etapa 1 do caminho B. O relatório Login SNGPC ganhou "Sessão do site do
+  SNGPC" (só leitura): acha o Chrome do Anvisa.exe pela porta de depuração
+  local, lê a aba logada e abre o Relatório Status de Transmissão por fetch,
+  mostrando só quantos hashes e a data mais recente. Testado contra Chromium
+  real no container; no servidor ainda não. Falta: rodar o Login SNGPC com o
+  Anvisa.exe aberto e logado e ver o resultado.
+
 ## Em andamento
 - 06/11: a ponte da cotação ficou sem sinal desde 02:51 — o servidor
   reiniciou de madrugada e parou na tela de entrada do Windows. Novo

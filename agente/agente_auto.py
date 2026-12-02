@@ -6483,6 +6483,11 @@ def modo_login_sngpc(config):
             # o teste da API é acréscimo: falhar nele não pode levar o
             # relatório de cima junto, nem mostrar mensagem que cite segredo
             print('O teste da API parou num erro (%s).' % type(e).__name__)
+        print('')
+        try:
+            sessao_do_site()
+        except Exception as e:
+            print('A leitura da sessão do site parou num erro (%s).' % type(e).__name__)
         return True
     finally:
         fechar(conexao)
@@ -6819,6 +6824,313 @@ def testar_api_sngpc(conexao, chamar=None):
     print('')
     listar_rotas_da_api(base, chamar)
     return True
+
+
+# ------------------------------------------------------------
+# Sessão do site do SNGPC — etapa 1 da
+# docs/specs/2026-12-02-aceite-sem-hash-do-digifarma.md (só leitura)
+# ------------------------------------------------------------
+# O site entra pelo gov.br, que o agente não faz. O Anvisa.exe abre o Chrome
+# pelo chromedriver, e alguém faz o login nele todo dia. Chrome aberto assim
+# escuta numa porta de depuração só deste computador (127.0.0.1). A etapa 1
+# só responde: o agente alcança essa sessão já logada? O Relatório Status
+# de Transmissão abre por ela? Quantos envios ele mostra? Não clica, não
+# navega a aba do Anvisa.exe, não lê cookie e não imprime hash.
+SESSAO_HOST = 'sngpc.anvisa.gov.br'
+CDP_SEGUNDOS = 15
+PORTA_NA_LINHA = re.compile(r'--remote-debugging-port=(\d+)')
+PERFIL_NA_LINHA = re.compile(r'--user-data-dir=(?:"([^"]+)"|(\S+))')
+HASH_NA_PAGINA = re.compile(r'(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])')
+
+# Roda DENTRO da aba logada. GET do link "Status de Transmissão" com a sessão
+# dela (fetch, sem navegar), e devolve só contagens e datas, nunca hash.
+JS_SESSAO = r"""
+(async () => {
+  const docs = [];
+  const juntar = (w) => {
+    try { if (w.document) docs.push(w.document); } catch (e) { return; }
+    for (let i = 0; i < w.frames.length; i++) juntar(w.frames[i]);
+  };
+  juntar(window);
+  const hex = /(^|[^0-9A-Fa-f])([0-9A-Fa-f]{32})(?![0-9A-Fa-f])/g;
+  const contar = (t) => new Set([...String(t).matchAll(hex)].map((m) => m[2].toUpperCase())).size;
+  const datas = (t) => (String(t).match(/\b\d{2}\/\d{2}\/\d{4}\b/g) || [])
+    .map((d) => d.split('/').reverse().join('-')).sort();
+  const links = [];
+  docs.forEach((d) => d.querySelectorAll('a').forEach((a) => links.push([(a.innerText || a.textContent || '').trim(), a.href || ''])));
+  const status = links.filter(([t]) => /status\s+de\s+transmiss/i.test(t)).map(([, h]) => h);
+  const tela = docs.map((d) => (d.body ? d.body.innerText : '')).join('\n');
+  const saida = { frames: docs.length, linksStatus: status.length,
+                  linkJavascript: status.some((h) => /^javascript:/i.test(h)),
+                  hashesNaTela: contar(tela), relatorio: null };
+  const aqui = (u) => String(u).split('#')[0];
+  // link "#" ou para a propria pagina baixaria a tela atual e daria falso "deu certo"
+  const proprias = new Set(docs.map((d) => aqui(d.location ? d.location.href : '')));
+  const alvo = status.find((h) => h && !/^javascript:/i.test(h) && !proprias.has(aqui(h)));
+  if (alvo) {
+    try {
+      const r = await fetch(alvo, { credentials: 'include',
+                                    signal: AbortSignal.timeout ? AbortSignal.timeout(12000) : undefined });
+      const html = await r.text();
+      const d = datas(html);
+      saida.relatorio = { http: r.status, caminho: new URL(r.url).pathname,
+                          hashes: contar(html), ultimaData: d.length ? d[d.length - 1] : '' };
+    } catch (e) {
+      saida.relatorio = { erro: String(e && e.name || e) };
+    }
+  }
+  return JSON.stringify(saida);
+})()
+"""
+
+
+def portas_do_chrome(rodar=None, temp_glob=None):
+    """[(porta, de onde veio)] dos Chrome com porta de depuração. A linha de
+    comando vem do Windows (Get-CimInstance); com porta 0, como o
+    chromedriver abre, a porta de verdade está no DevToolsActivePort do
+    perfil. Sem PowerShell, procura esse arquivo nas pastas temporárias."""
+    import glob
+    import subprocess
+    rodar = rodar or subprocess.run
+    linhas = []
+    try:
+        r = rodar(['powershell', '-NoProfile', '-Command',
+                   "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+                   "ForEach-Object { $_.CommandLine }"],
+                  capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
+                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        saida = r.stdout.decode('utf-8', 'replace') if isinstance(r.stdout, bytes) else (r.stdout or '')
+        linhas = saida.splitlines()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    achadas = []
+
+    def guardar(porta, origem):
+        if 0 < porta < 65536 and porta not in [p for p, _ in achadas]:
+            achadas.append((porta, origem))
+
+    def do_perfil(perfil):
+        try:
+            with open(os.path.join(perfil, 'DevToolsActivePort'), encoding='utf-8') as f:
+                return int((f.readline() or '0').strip() or 0)
+        except (OSError, ValueError):
+            return 0
+    for linha in linhas:
+        if '--type=' in linha:
+            continue  # processo filho (aba, GPU): a porta é do principal
+        m = PORTA_NA_LINHA.search(linha)
+        if not m:
+            continue
+        porta = int(m.group(1))
+        if porta == 0:
+            p = PERFIL_NA_LINHA.search(linha)
+            porta = do_perfil(p.group(1) or p.group(2)) if p else 0
+        guardar(porta, 'linha de comando do Chrome')
+    padroes = temp_glob if temp_glob is not None else [
+        os.path.join(os.environ['TEMP'], 'scoped_dir*') if os.environ.get('TEMP') else '',
+        r'C:\Users\*\AppData\Local\Temp\scoped_dir*',
+        r'C:\Windows\Temp\scoped_dir*']
+    for padrao in padroes:
+        if not padrao:
+            continue
+        for perfil in glob.glob(padrao)[:50]:
+            guardar(do_perfil(perfil), 'perfil temporário do chromedriver')
+    return achadas
+
+
+def get_local(url, timeout=CDP_SEGUNDOS):
+    """GET em 127.0.0.1, sem proxy. (status, texto) ou (None, erro)."""
+    import urllib.request
+
+    class SemRedirecionar(urllib.request.HTTPRedirectHandler):
+        # porta velha reaproveitada por outro serviço não leva o GET para fora
+        def redirect_request(self, *args, **kwargs):
+            return None
+    abrir = urllib.request.build_opener(urllib.request.ProxyHandler({}), SemRedirecionar())
+    try:
+        with abrir.open(url, timeout=timeout) as r:
+            return r.status, r.read(2000000).decode('utf-8', 'replace')
+    except Exception as e:
+        return None, type(e).__name__
+
+
+def ws_quadro(texto_msg, mascara=None):
+    """Um quadro WebSocket de texto, mascarado (cliente sempre mascara)."""
+    import struct
+    dados = texto_msg.encode('utf-8')
+    mascara = mascara or os.urandom(4)
+    n = len(dados)
+    if n < 126:
+        cab = struct.pack('!BB', 0x81, 0x80 | n)
+    elif n < 65536:
+        cab = struct.pack('!BBH', 0x81, 0x80 | 126, n)
+    else:
+        cab = struct.pack('!BBQ', 0x81, 0x80 | 127, n)
+    return cab + mascara + bytes(b ^ mascara[i % 4] for i, b in enumerate(dados))
+
+
+def ws_ler_exato(sock, n):
+    partes = b''
+    while len(partes) < n:
+        pedaco = sock.recv(n - len(partes))
+        if not pedaco:
+            raise ConnectionError('conexão fechada')
+        partes += pedaco
+    return partes
+
+
+def ws_receber(sock):
+    """Uma mensagem de texto inteira (junta continuação, responde ping)."""
+    import struct
+    mensagem = b''
+    while True:
+        b1, b2 = ws_ler_exato(sock, 2)
+        fim, codigo, n = b1 & 0x80, b1 & 0x0F, b2 & 0x7F
+        if n == 126:
+            n = struct.unpack('!H', ws_ler_exato(sock, 2))[0]
+        elif n == 127:
+            n = struct.unpack('!Q', ws_ler_exato(sock, 8))[0]
+        mascara = ws_ler_exato(sock, 4) if b2 & 0x80 else None
+        dados = ws_ler_exato(sock, n)
+        if mascara:
+            dados = bytes(b ^ mascara[i % 4] for i, b in enumerate(dados))
+        if codigo == 0x8:
+            raise ConnectionError('o Chrome fechou a conexão')
+        if codigo == 0x9:
+            sock.sendall(bytes([0x8A, 0x80]) + os.urandom(4))  # pong vazio
+            continue
+        if codigo in (0x0, 0x1, 0x2):
+            mensagem += dados
+            if fim:
+                return mensagem.decode('utf-8', 'replace')
+
+
+def cdp_avaliar(ws_url, expressao, timeout=CDP_SEGUNDOS):
+    """Runtime.evaluate numa aba, pelo WebSocket de depuração dela. Só aceita
+    127.0.0.1/localhost. Devolve o valor (texto) ou levanta RuntimeError."""
+    import base64
+    import socket
+    from urllib.parse import urlsplit
+    partes = urlsplit(ws_url)
+    if partes.scheme != 'ws' or partes.hostname not in ('127.0.0.1', 'localhost'):
+        raise RuntimeError('endereço de depuração fora deste computador')
+    sock = socket.create_connection((partes.hostname, partes.port or 80), timeout=timeout)
+    try:
+        chave = base64.b64encode(os.urandom(16)).decode()
+        # sem cabeçalho Origin: o Chrome 111+ recusa Origin que não foi liberado
+        sock.sendall(('GET %s HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\n'
+                      'Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\n'
+                      'Sec-WebSocket-Version: 13\r\n\r\n'
+                      % (partes.path or '/', partes.hostname, partes.port or 80, chave)).encode())
+        resposta = b''
+        while b'\r\n\r\n' not in resposta:
+            pedaco = sock.recv(4096)
+            if not pedaco:
+                raise RuntimeError('o Chrome não respondeu ao WebSocket')
+            resposta += pedaco
+        if b' 101 ' not in resposta.split(b'\r\n', 1)[0]:
+            raise RuntimeError('o Chrome recusou o WebSocket: %s'
+                               % resposta.split(b'\r\n', 1)[0].decode('latin-1')[:80])
+        sock.sendall(ws_quadro(json.dumps({'id': 1, 'method': 'Runtime.evaluate', 'params': {
+            'expression': expressao, 'awaitPromise': True, 'returnByValue': True}})))
+        while True:
+            msg = ler_json(ws_receber(sock))
+            if isinstance(msg, dict) and msg.get('id') == 1:
+                break
+        if msg.get('error'):
+            raise RuntimeError('o Chrome recusou a leitura: %s'
+                               % texto((msg['error'] or {}).get('message'))[:80])
+        resultado = msg.get('result') or {}
+        if resultado.get('exceptionDetails'):
+            raise RuntimeError('a leitura deu erro na página')
+        return (resultado.get('result') or {}).get('value')
+    finally:
+        sock.close()
+
+
+def sem_consulta(url):
+    """Endereço sem ?consulta nem #: o que vem depois pode ter token."""
+    return re.split(r'[?#]', texto(url), maxsplit=1)[0][:120]
+
+
+def sessao_do_site(portas=None, get=None, avaliar=None, host=SESSAO_HOST):
+    """O relatório da etapa 1. Devolve um dict com o que achou; imprime só
+    contagens, datas e endereços sem consulta. Nunca hash ou cookie."""
+    get = get or get_local
+    avaliar = avaliar or cdp_avaliar
+    print('SESSÃO DO SITE DO SNGPC (só leitura: etapa 1 da spec de 02/12)')
+    print('=' * 78)
+    portas = portas_do_chrome() if portas is None else portas
+    achado = {'portas': len(portas), 'abas': 0, 'abaDoSite': False, 'relatorio': None}
+    if not portas:
+        print('Nenhum Chrome com porta de depuração aberto agora. Rode este')
+        print('relatório com o Anvisa.exe ABERTO e já logado no site (depois do')
+        print('login da manhã). O Chrome comum, aberto à mão, não tem a porta.')
+        return achado
+    abas = []
+    for porta, origem in portas:
+        status, conteudo = get('http://127.0.0.1:%d/json/list' % porta)
+        lista = ler_json(conteudo) if status == 200 else None
+        paginas = [a for a in lista if isinstance(a, dict) and a.get('type') == 'page'] \
+            if isinstance(lista, list) else None
+        print('porta %d (%s): %s' % (porta, origem, '%d aba(s)' % len(paginas)
+              if paginas is not None else 'não respondeu (%s)' % (status or conteudo)))
+        abas += paginas or []
+    achado['abas'] = len(abas)
+    for a in abas[:10]:
+        print(HASH_NA_PAGINA.sub('***', '  aba: %s · %s' % (sem_consulta(a.get('url')),
+                                                          texto(a.get('title'))[:60])))
+    from urllib.parse import urlsplit
+    def e_do_site(url):
+        h = urlsplit(texto(url)).hostname or ''
+        return h == host or h.endswith('.' + host)
+    do_site = [a for a in abas if e_do_site(a.get('url')) and a.get('webSocketDebuggerUrl')]
+    if not do_site:
+        print('Nenhuma aba aberta no %s. O Anvisa.exe pode ter fechado o' % host)
+        print('navegador depois de ler o inventário, ou o login não foi feito.')
+        return achado
+    achado['abaDoSite'] = True
+    try:
+        valor = ler_json(avaliar(do_site[0]['webSocketDebuggerUrl'], JS_SESSAO))
+    except Exception as e:
+        print('Não consegui ler a aba do site: %s' % limpar_texto_erro(e))
+        return achado
+    if not isinstance(valor, dict):
+        print('A aba do site respondeu num formato inesperado.')
+        return achado
+    print('aba do site: %d quadro(s), %d link(s) "Status de Transmissão", %d hash(es) na tela'
+          % (valor.get('frames') or 0, valor.get('linksStatus') or 0, valor.get('hashesNaTela') or 0))
+    rel = valor.get('relatorio')
+    achado['relatorio'] = rel
+    if not valor.get('linksStatus'):
+        print('Sem o link "Status de Transmissão": a aba não está logada, ou está')
+        print('numa tela sem o menu. Faça o login no Anvisa.exe e rode de novo.')
+    elif rel is None:
+        print('O link existe mas é %s: abrir o relatório por fora exigiria clicar'
+              % ('um comando javascript' if valor.get('linkJavascript') else 'vazio'))
+        print('na tela. A etapa 2 teria de ser diferente; mande este resultado.')
+    elif rel.get('erro'):
+        print('O relatório não abriu pela sessão: %s' % texto(rel.get('erro'))[:80])
+    else:
+        print(HASH_NA_PAGINA.sub('***', 'Relatório Status de Transmissão: HTTP %s em %s, %d envio(s) com hash,'
+              % (rel.get('http'), sem_consulta(rel.get('caminho')), rel.get('hashes') or 0)))
+        print('data mais recente na página: %s.' % (dataBR_texto(rel.get('ultimaData')) or 'nenhuma'))
+        if rel.get('hashes'):
+            print('Deu certo: a etapa 2 pode pegar esses hashes sozinha, sem colar.')
+        else:
+            print('A página abriu, mas sem hash: pode ter voltado ao login (sessão')
+            print('expirada). Rode logo depois do login da manhã.')
+    return achado
+
+
+def limpar_texto_erro(e):
+    """Nome e começo da mensagem do erro, sem nada que pareça hash."""
+    return HASH_NA_PAGINA.sub('***', '%s: %s' % (type(e).__name__, e))[:120]
+
+
+def dataBR_texto(iso):
+    t = texto(iso)
+    return '%s/%s/%s' % (t[8:10], t[5:7], t[:4]) if re.fullmatch(r'\d{4}-\d{2}-\d{2}', t) else ''
 
 
 HASH_COLUNAS_MAX = 40
