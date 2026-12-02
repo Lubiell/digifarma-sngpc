@@ -1,5 +1,5 @@
 # Spec: aceite automático sem depender do hash do Digifarma
-Data: 2026-12-02 · Situação: **proposta, esperando o ok da farmácia**
+Data: 2026-12-02 · Situação: **etapa 1 do caminho B aprovada pela farmácia em 02/12**; caminho A e etapa 2 de B ainda sem decisão
 
 ## Problema
 A API do SNGPC só responde quando recebe o hash do envio e não tem endereço que
