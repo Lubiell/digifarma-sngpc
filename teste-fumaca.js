@@ -607,6 +607,30 @@ if (exportado.detalheDoSaldo) {
   });
 }
 
+if (exportado.hashParado) {
+  conferir('aceites: avisa quando o hash do Digifarma fica para trás dos XML arquivados', () => {
+    const inv = exportado.estado.inventario;
+    try {
+      // 02/12: hash parado no envio de 26/11, XML de 27/11 e 01/12 arquivados
+      exportado.estado.inventario = { enviosConhecidos: ['2026-11-26', '2026-11-27', '2026-12-01'],
+        apiSngpc: { envioDoDigifarma: { transmissao: '2026-11-26T17:22:00' } } };
+      igual(JSON.stringify(exportado.hashParado()), '{"doHash":"2026-11-26","depois":"2026-12-01"}', 'parado');
+      exportado.estado.inventario = { enviosConhecidos: ['2026-11-26', '2026-12-01'],
+        apiSngpc: { envioDoDigifarma: { transmissao: '2026-12-01T17:12:00' } } };
+      igual(exportado.hashParado(), null, 'hash em dia');
+      exportado.estado.inventario = { enviosConhecidos: ['2026-11-26'], apiSngpc: {} };
+      igual(exportado.hashParado(), null, 'sem hash do Digifarma não afirma nada');
+      const hoje = new Date();
+      const h = hoje.getFullYear() + '-' + String(hoje.getMonth() + 1).padStart(2, '0') + '-' + String(hoje.getDate()).padStart(2, '0');
+      exportado.estado.inventario = { enviosConhecidos: ['2026-01-01', h],
+        apiSngpc: { envioDoDigifarma: { transmissao: '2026-01-01T10:00:00' } } };
+      igual(exportado.hashParado(), null, 'envio de hoje ainda não conta');
+    } finally {
+      exportado.estado.inventario = inv;
+    }
+  });
+}
+
 if (exportado.hashesDoTexto && exportado.envioDaApiPelaData) {
   conferir('aceites: tira os hashes do relatório colado e casa o envio pela data de recebimento', () => {
     const h = exportado.hashesDoTexto('CNPJ 44.744.950/0001-04 F191FB8D9B9B4415F7AE3891348B1D48 f191fb8d9b9b4415f7ae3891348b1d48 0123456789ABCDEF0123456789ABCDEF0');

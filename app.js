@@ -2288,6 +2288,23 @@ function pintarResumoApi() {
   p.hidden = false;
 }
 
+/* O agente so consulta sozinho o envio cujo hash o Digifarma guarda. Se ha
+   XML arquivado de um dia depois da transmissao desse envio, o hash parou e
+   os envios novos nunca chegam a API (02/12: 27/11 e 01/12 pendentes sem
+   aviso, hash parado no de 26/11). O dia de hoje fica de fora: o envio
+   acabou de sair e o agente ainda nao passou. */
+function hashParado() {
+  const t = String(estado.inventario?.apiSngpc?.envioDoDigifarma?.transmissao || '').slice(0, 10);
+  if (!t) return null;
+  const envio = estado.inventario?.envio;
+  const doXml = String(envio?.arquivoXml || '').match(/^sngpc_(\d{4}-\d{2}-\d{2})/i);
+  const datas = lista('enviosConhecidos').map((d) => String(d).slice(0, 10));
+  if (doXml) datas.push(doXml[1]);
+  const hoje = hojeLocal();
+  const depois = datas.filter((d) => d > t && d < hoje).sort().pop();
+  return depois ? { doHash: t, depois } : null;
+}
+
 /* O Digifarma so guarda o hash do ultimo envio; o Relatorio Status de
    Transmissao do site mostra o de todos. Colado aqui, o agente consulta cada
    um na API oficial e os Aceites se preenchem. Os hashes passam pelo pedido
@@ -2341,6 +2358,14 @@ function pintarAceites() {
   const colar = criar('button', 'botao botao-secundario');
   colar.textContent = 'Colar relatório da ANVISA';
   colar.onclick = colarRelatorioAnvisa;
+  const parado = hashParado();
+  if (parado) {
+    const aviso = criar('p', 'motivo');
+    aviso.textContent = 'Atenção: o Digifarma parou de guardar o hash dos envios. O último que ele tem é o '
+      + 'recebido pela ANVISA em ' + dataBR(parado.doHash) + ', e já houve envio em ' + dataBR(parado.depois)
+      + '. Os envios depois desse não são conferidos sozinhos: toque em "Colar relatório da ANVISA".';
+    alvo.appendChild(aviso);
+  }
   alvo.appendChild(colar);
   const datas = datasDeEnvio();
   $('aceites-vazio').hidden = datas.length > 0;
@@ -2541,5 +2566,5 @@ if (location.protocol === 'file:') {
 /* exposto para o teste de fumaça */
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { normalizar, combina, dataBR, estado, controladosVisiveis, pintarPonteiroSugerido, vendasPorDia,
-    pintarComando, pintarRelatorio, retornoSemResposta, detalheDoSaldo, pintarConfiancaDoSaldo, gravarPedido, pintarSaldo, envioDaApi, linhaDaApi, textoDaAtualizacao, textoXmlRede, hashesDoTexto, envioDaApiPelaData, reenvioAceito, pintarAceites, datasDeEnvio, pintarRetornos, chaveDoPedido, envioDaApi, avisarDadoVelho, pintarRelatorio, comoLista, datasBR, temSaldo, doGrupo, pintarControlados, html };
+    pintarComando, pintarRelatorio, retornoSemResposta, detalheDoSaldo, pintarConfiancaDoSaldo, gravarPedido, pintarSaldo, envioDaApi, linhaDaApi, textoDaAtualizacao, textoXmlRede, hashesDoTexto, envioDaApiPelaData, reenvioAceito, hashParado, pintarAceites, datasDeEnvio, pintarRetornos, chaveDoPedido, envioDaApi, avisarDadoVelho, pintarRelatorio, comoLista, datasBR, temSaldo, doGrupo, pintarControlados, html };
 }
