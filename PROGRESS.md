@@ -124,6 +124,18 @@ vez no servidor antes do primeiro módulo (`consultas.py`).
   real no container; no servidor ainda não. Falta: rodar o Login SNGPC com o
   Anvisa.exe aberto e logado e ver o resultado.
 
+- 02/12 (tarde): o Login SNGPC mostrou a consulta da API vindo como
+  {"sucess": true, "result": {3 itens}} — formato novo. O agente procurava
+  as datas no nível de cima e jogava a resposta fora em silêncio: é a causa
+  provável dos aceites parados desde 26/11 (o hash pode nem ter parado).
+  Agora: o formato antigo segue igual; no novo o agente lê só as datas e
+  marca "situação desconhecida" (nunca aceito/recusado por palpite: duas
+  revisões acharam falso aceite nas regras por palpite); resposta que a
+  ANVISA achou e o agente não lê vira erro na tela; o Login SNGPC mostra os
+  nomes dos campos de dentro de "result" e, sem porta do Chrome, quais
+  navegadores/drivers rodam. Falta: rodar Login SNGPC de novo e, com os
+  nomes reais, escrever o leitor exato do formato novo.
+
 ## Em andamento
 - 06/11: a ponte da cotação ficou sem sinal desde 02:51 — o servidor
   reiniciou de madrugada e parou na tela de entrada do Windows. Novo

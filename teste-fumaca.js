@@ -607,6 +607,13 @@ if (exportado.detalheDoSaldo) {
   });
 }
 
+if (exportado.linhaDaApi) {
+  conferir('aceites: situação desconhecida (formato novo da API) diz para conferir no site', () => {
+    const p = exportado.linhaDaApi({ situacao: 'desconhecida', validacao: '2026-12-01T23:07:00', de: '2026-11-27', ate: '2026-11-30' });
+    if (!/confira no site/.test(p.textContent) || !/27\/11\/2026 a 30\/11\/2026/.test(p.textContent)) throw new Error(p.textContent);
+  });
+}
+
 if (exportado.hashParado) {
   conferir('aceites: avisa quando o hash do Digifarma fica para trás dos XML arquivados', () => {
     const inv = exportado.estado.inventario;

@@ -2210,7 +2210,9 @@ function pintarRetornos() {
 const SITUACAO_API = {
   validado: ['Validado sem erro pela ANVISA', 'estado-aceito'],
   com_erro: ['Validado COM erro pela ANVISA — veja a mensagem no site', 'estado-recusado'],
-  processando: ['Recebido, a ANVISA ainda não validou', 'estado-pendente']
+  processando: ['Recebido, a ANVISA ainda não validou', 'estado-pendente'],
+  // 02/12: a API mudou o formato e o agente ainda não sabe ler aceito/recusado nele
+  desconhecida: ['A ANVISA validou, mas o agente ainda não lê se aceitou: confira no site', 'estado-pendente']
 };
 
 function envioDaApi(data) {

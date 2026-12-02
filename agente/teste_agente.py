@@ -1876,47 +1876,32 @@ def principal():
         return e and e['situacao']
     envio = ag.envio_da_resposta(resposta_nova({'dadosArquivo': dict(datas_ok), 'Mensagens': [],
                                                 'mensagem': 'Arquivo validado com sucesso'}))
-    conferir('API: formato novo, campos dentro de "result" e sucesso explícito, vira validado',
+    conferir('API: formato novo, campos dentro de "result": lê as datas',
              envio == {'de': '2026-11-27', 'ate': '2026-11-30', 'transmissao': '2026-12-01T17:12:00',
-                       'validacao': '2026-12-01T23:07:00', 'situacao': 'validado',
+                       'validacao': '2026-12-01T23:07:00', 'situacao': 'desconhecida',
                        'temMensagem': False}, envio)
     envio = ag.envio_da_resposta(resposta_nova({
         'dataInicial': '26/11/2026 09:05:00', 'dataFinal': '26/11/2026 09:05:00',
-        'dataRecebimento': '27/11/2026 09:05:00', 'dataValidacao': '27/11/2026 12:49:00',
-        'validacaoExecutada': 'SIM', 'foiAceito': 'SIM'}))
-    conferir('API: rótulos do site (Data Inicial, Recebimento, Foi aceito? SIM) viram validado',
+        'dataRecebimento': '27/11/2026 09:05:00', 'foiAceito': 'SIM'}))
+    conferir('API: formato novo com rótulos do site e sem validação é processando',
              envio and envio['de'] == '2026-11-26' and envio['transmissao'] == '2026-11-27T09:05:00'
-             and envio['situacao'] == 'validado', envio)
-    conferir('API: número em campo de status ou código de erro zero não vira recusa',
-             situacao_nova(dict(datas_ok, idValidacao=123, codigoErro=0, mensagem='Validado com sucesso'))
+             and envio['situacao'] == 'processando', envio)
+    # revisões de 02/12: nenhuma combinação do formato novo, ainda não visto,
+    # pode decidir aceito OU recusado por palpite
+    casos = [dict(datas_ok, mensagem='Arquivo validado com sucesso'), dict(datas_ok, status='Validado'),
+             dict(datas_ok, temErro=True, mensagem='Consulta realizada com sucesso'),
+             dict(datas_ok, success=False, status='Validado'), dict(datas_ok, aceito=0),
+             dict(datas_ok, pendencias=['x']), dict(datas_ok, Mensagens=['Tag invalida']),
+             dict(datas_ok, situacao='Recusado'), dict(datas_ok, foiAceito='SIM')]
+    decididos = [(c, situacao_nova(c, ok)) for c in casos for ok in (True, False)
+                 if situacao_nova(c, ok) not in ('desconhecida', 'processando')]
+    conferir('API: formato novo nunca decide aceito nem recusado por palpite', not decididos, decididos)
+    conferir('API: formato antigo com lista vazia continua no formato antigo',
+             ag.envio_da_resposta(json.dumps({'DataInicioReferencia': '27/11/2026',
+                                              'DataTransmissao': '01/12/2026 17:12:00',
+                                              'DataValidacao': '01/12/2026 23:07:00',
+                                              'MensagemValidacao': '', 'Mensagens': []}))['situacao']
              == 'validado')
-    conferir('API: formato novo validado sem sinal positivo não vira aceito',
-             situacao_nova(dict(datas_ok)) == 'desconhecida')
-    conferir('API: formato novo sem validação é processando',
-             situacao_nova({k: v for k, v in datas_ok.items() if k != 'DataValidacao'}) == 'processando')
-    # falso aceite (revisão de 02/12): todos tinham DataValidacao e viravam 'validado'
-    ruins = {
-        'sucess false com datas': (dict(datas_ok, mensagem='Arquivo validado com sucesso'), False, None),
-        'mensagem vazia em cima, erro dentro': (dict(datas_ok, MensagemValidacao='Arquivo com erro'),
-                                                True, {'mensagem': ''}),
-        'sucesso da consulta em cima, erro dentro': (dict(datas_ok, MensagemValidacao='erro'),
-                                                     True, {'mensagem': 'Consulta realizada com sucesso'}),
-        'Mensagens como lista de textos': (dict(datas_ok, Mensagens=['Tag invalida']), True, None),
-        'chave "erros"': (dict(datas_ok, erros=['CID10 x']), True, None),
-        'chave "message"': (dict(datas_ok, message='Lote inexistente'), True, None),
-        'erro no segundo item da lista': (dict(datas_ok, Mensagens=[{'mensagem': 'ok com sucesso'},
-                                                                    {'mensagem': 'erro x'}]), True, None),
-        '"insucesso"': (dict(datas_ok, mensagem='Validação finalizada com insucesso'), True, None),
-        '"sem sucesso"': (dict(datas_ok, mensagem='Validação sem sucesso'), True, None),
-        'situação "Recusado"': (dict(datas_ok, situacao='Recusado'), True, None),
-        'foi aceito "NAO"': (dict(datas_ok, foiAceito='NAO', mensagem='Validado com sucesso'), True, None),
-        'status falso': (dict(datas_ok, status=False), True, None),
-        'código de erro diferente de zero': (dict(datas_ok, codigoErro=12, mensagem='Validado com sucesso'), True, None),
-    }
-    errados = {nome: situacao_nova(d, ok, fora) for nome, (d, ok, fora) in ruins.items()
-               if situacao_nova(d, ok, fora) != 'com_erro'}
-    conferir('API: formato novo nunca vira aceito com sinal de erro, sucess false ou mensagem incerta',
-             not errados, errados)
     conferir('API: formato antigo continua igual (sem mensagem e com validação é validado)',
              ag.envio_da_resposta(json.dumps({'DataInicioReferencia': '27/11/2026', 'DataTransmissao': '01/12/2026 17:12:00',
                                               'DataValidacao': '01/12/2026 23:07:00', 'MensagemValidacao': ''}))['situacao']

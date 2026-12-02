@@ -7400,15 +7400,18 @@ def envio_da_resposta(conteudo):
     situação; com validação e sem mensagem é 'validado', com mensagem
     'com_erro', sem validação 'processando'.
 
-    Formato novo (02/12: {"sucess": true, "result": {...}}, nomes de dentro
-    ainda não vistos): só vira 'validado' com um sinal positivo claro. Falso
-    aceite de remédio controlado é o pior erro: na dúvida é 'com_erro' (o
-    app mostra RECUSADO e alguém confere no site) ou 'desconhecida'."""
+    Formato novo (02/12: {"sucess": true, "result": {...}}): os nomes de
+    dentro ainda não foram vistos. Duas revisões acharam falso aceite em
+    toda regra montada por palpite, e falso aceite de remédio controlado é
+    o pior erro. Então aqui só se leem as datas, e a situação fica
+    'desconhecida' (ou 'processando', sem validação) até o relatório Login
+    SNGPC mostrar os campos de verdade e o leitor exato ser escrito."""
     registros, _ = forma_da_resposta(conteudo)
     if not registros:
         return None
     topo = registros[0]
-    if not any(isinstance(v, (dict, list)) for v in topo.values()):
+    if not any(isinstance(v, dict) or (isinstance(v, list) and any(isinstance(i, dict) for i in v))
+               for v in topo.values()):
         return envio_formato_antigo({texto(k).lower(): v for k, v in topo.items()})
     return envio_formato_novo(topo)
 
@@ -7427,7 +7430,7 @@ def envio_formato_antigo(reg):
         # na tela como "validado com erro" de um arquivo que a ANVISA não achou
         return None
     validacao = data_da_api(campo('data', 'validac'))
-    mensagem = texto(campo('mensagem')).strip()
+    mensagem = texto_da_mensagem(campo('mensagem'))
     if mensagem:
         situacao = 'com_erro'
     elif validacao:
@@ -7445,8 +7448,7 @@ def envio_formato_antigo(reg):
 
 
 def todos_os_campos(registro, fundo=0):
-    """[(chave em minúsculas, valor)] de TODOS os níveis e de TODOS os itens
-    das listas. Lista de valores simples fica como valor (lista de mensagens)."""
+    """[(chave em minúsculas, valor)] de todos os níveis e itens de lista."""
     saida = []
     if fundo > 4:
         return saida
@@ -7458,20 +7460,9 @@ def todos_os_campos(registro, fundo=0):
             for item in v:
                 if isinstance(item, dict):
                     saida += todos_os_campos(item, fundo + 1)
-                else:
-                    saida.append((nome, item))
         else:
             saida.append((nome, v))
     return saida
-
-
-CHAVE_DE_MENSAGEM = ('mensag', 'msg', 'message', 'erro', 'error', 'critica', 'crítica',
-                     'descri', 'observ', 'motivo', 'inconsist', 'alerta', 'advert')
-CHAVE_DE_SITUACAO = ('situac', 'status', 'resultado', 'aceit', 'valid')
-FRASE_POSITIVA = re.compile(
-    r'^\W*(?:(?:ARQUIVO|MOVIMENTACAO|ENVIO|CONSULTA)\s+)?'
-    r'(?:(?:VALIDAD|PROCESSAD|RECEBID|ACEIT)[OA]S?|REALIZADA)?'
-    r'(?:\s+COM\s+SUCESSO|\s*SUCESSO)?\W*$|^\W*(?:OK|SIM|S|TRUE)\W*$')
 
 
 def texto_da_mensagem(valor):
@@ -7483,16 +7474,8 @@ def texto_da_mensagem(valor):
     return '' if valor is None else texto(valor).strip()
 
 
-def positivo_claro(valor):
-    """True só para frase/valor de sucesso explícito ("Validado com sucesso",
-    "Aceito", True). "Sem sucesso", "insucesso", "não validado" não passam."""
-    if valor is True:
-        return True
-    t = normalizar_texto(texto_da_mensagem(valor))
-    return bool(re.search(r'[A-Z]', t)) and bool(FRASE_POSITIVA.match(t)) and 'INSUCESSO' not in t
-
-
 def envio_formato_novo(topo):
+    """Só as datas; a situação não é decidida (ver envio_da_resposta)."""
     campos = todos_os_campos(topo)
 
     def data(*opcoes):
@@ -7509,41 +7492,13 @@ def envio_formato_novo(topo):
     if not (de or transmissao):
         return None
     validacao = data(('data', 'validac'))
-    sinais_ruins, sinais_bons = [], []
-    for chave in ('sucess', 'success', 'sucesso'):
-        if chave in topo and topo[chave] is not True:
-            sinais_ruins.append(chave)
-    for k, v in campos:
-        if k.startswith('data') or k in ('sucess', 'success', 'sucesso'):
-            continue
-        numero = isinstance(v, (int, float)) and not isinstance(v, bool)
-        if any(p in k for p in CHAVE_DE_MENSAGEM):
-            if numero:
-                if v:
-                    sinais_ruins.append(k)  # código de erro diferente de zero
-                continue
-            t = texto_da_mensagem(v)
-            if t:
-                (sinais_bons if positivo_claro(t) else sinais_ruins).append(k)
-        elif any(p in k for p in CHAVE_DE_SITUACAO):
-            if numero or v is None or texto(v).strip() == '':
-                continue
-            (sinais_bons if positivo_claro(v) else sinais_ruins).append(k)
-    if sinais_ruins:
-        situacao = 'com_erro'
-    elif not validacao:
-        situacao = 'processando'
-    elif sinais_bons:
-        situacao = 'validado'
-    else:
-        situacao = 'desconhecida'  # validado sem dizer como: ninguém marca aceito por isso
     return {
         'de': de,
         'ate': ate,
         'transmissao': transmissao,
         'validacao': validacao,
-        'situacao': situacao,
-        'temMensagem': bool(sinais_ruins),
+        'situacao': 'desconhecida' if validacao else 'processando',
+        'temMensagem': False,
     }
 
 
