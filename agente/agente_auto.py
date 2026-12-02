@@ -6665,6 +6665,18 @@ PALAVRAS_DA_RESPOSTA = ('aceit', 'valid', 'recebid', 'process', 'erro', 'invalid
                         'autoriz', 'expirad')
 
 
+def imprimir_campos_da_api(reg, segredos, recuo='  ', fundo=0):
+    """Os campos da resposta, e os de dentro de objetos (como "result"),
+    pela mesma regra do campo_da_api: valor só de campo público."""
+    for chave in sorted(reg, key=texto):
+        valor = reg[chave]
+        print(recuo + campo_da_api(chave, valor, segredos))
+        if isinstance(valor, list) and valor and isinstance(valor[0], dict):
+            valor = valor[0]
+        if isinstance(valor, dict) and fundo < 2:
+            imprimir_campos_da_api(valor, segredos, recuo + '  ', fundo + 1)
+
+
 def forma_da_resposta(conteudo):
     """O que a API devolveu, em registros (dicionários) e uma descrição.
 
@@ -6801,8 +6813,14 @@ def testar_api_sngpc(conexao, chamar=None):
         registros, forma = forma_da_resposta(conteudo)
         print('  formato: %s' % forma)
         for reg in (registros or [])[:3]:
-            for chave in sorted(reg, key=texto):
-                print('  ' + campo_da_api(chave, reg[chave], segredos))
+            imprimir_campos_da_api(reg, segredos)
+        envio = envio_da_resposta(conteudo)
+        if envio:
+            print('  lido pelo agente: período %s a %s, transmitido %s, validado %s, %s' % (
+                envio['de'] or '?', envio['ate'] or '?', envio['transmissao'] or '?',
+                envio['validacao'] or 'ainda não', envio['situacao']))
+        elif status == 200:
+            print('  o agente NÃO consegue ler esta resposta: mande este relatório.')
     print('')
     hash_envio = dict(cred.get('hashes', [])).get(coluna_hash_do_envio(colunas_hash))
     formula, arquivo = descobrir_formula_do_hash(
@@ -6884,6 +6902,9 @@ JS_SESSAO = r"""
 """
 
 
+DIAG_CHROME = {}
+
+
 def portas_do_chrome(rodar=None, temp_glob=None):
     """[(porta, de onde veio)] dos Chrome com porta de depuração. A linha de
     comando vem do Windows (Get-CimInstance); com porta 0, como o
@@ -6895,14 +6916,31 @@ def portas_do_chrome(rodar=None, temp_glob=None):
     linhas = []
     try:
         r = rodar(['powershell', '-NoProfile', '-Command',
-                   "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
-                   "ForEach-Object { $_.CommandLine }"],
+                   "Get-CimInstance Win32_Process | Where-Object { $_.Name -match "
+                   "'^(chrome|chromedriver|msedge|msedgedriver|anvisa)\\.exe$' } | "
+                   "ForEach-Object { $_.Name + [char]9 + $_.CommandLine }"],
                   capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         saida = r.stdout.decode('utf-8', 'replace') if isinstance(r.stdout, bytes) else (r.stdout or '')
         linhas = saida.splitlines()
+        DIAG_CHROME['powershell'] = True
     except (OSError, subprocess.TimeoutExpired):
-        pass
+        DIAG_CHROME['powershell'] = False
+    # o que está rodando, só nome e contagem: diz por que não achou porta
+    contagem = {}
+    for linha in linhas:
+        nome, _, comando = linha.partition('\t')
+        nome = nome.strip().lower()
+        if not nome:
+            continue
+        item = contagem.setdefault(nome, [0, 0, 0])
+        item[0] += 1
+        if not comando.strip():
+            item[1] += 1  # sem linha de comando: processo de outro usuário
+        if '--remote-debugging-pipe' in comando:
+            item[2] += 1
+    DIAG_CHROME['processos'] = contagem
+    linhas = [l.partition('\t')[2] if '\t' in l else l for l in linhas]
     achadas = []
 
     def guardar(porta, origem):
@@ -7063,6 +7101,7 @@ def sessao_do_site(portas=None, get=None, avaliar=None, host=SESSAO_HOST):
     portas = portas_do_chrome() if portas is None else portas
     achado = {'portas': len(portas), 'abas': 0, 'abaDoSite': False, 'relatorio': None}
     if not portas:
+        diagnostico_sem_porta()
         print('Nenhum Chrome com porta de depuração aberto agora. Rode este')
         print('relatório com o Anvisa.exe ABERTO e já logado no site (depois do')
         print('login da manhã). O Chrome comum, aberto à mão, não tem a porta.')
@@ -7121,6 +7160,30 @@ def sessao_do_site(portas=None, get=None, avaliar=None, host=SESSAO_HOST):
             print('A página abriu, mas sem hash: pode ter voltado ao login (sessão')
             print('expirada). Rode logo depois do login da manhã.')
     return achado
+
+
+def diagnostico_sem_porta(diag=None):
+    """Por que não achou porta: o que está rodando (nome e contagem)."""
+    diag = DIAG_CHROME if diag is None else diag
+    if diag.get('powershell') is False:
+        print('O PowerShell não rodou: não deu para ver os programas abertos.')
+        return
+    processos = diag.get('processos') or {}
+    if not processos:
+        print('Nenhum chrome, chromedriver, msedge ou Anvisa.exe rodando agora.')
+        return
+    for nome in sorted(processos):
+        total, sem_linha, pipe = processos[nome]
+        extra = []
+        if sem_linha:
+            extra.append('%d sem linha de comando visível (de outro usuário do Windows?)' % sem_linha)
+        if pipe:
+            extra.append('%d controlado(s) por pipe, sem porta' % pipe)
+        print('  %-18s %d processo(s)%s' % (nome, total, (': ' + '; '.join(extra)) if extra else ''))
+    if any(v[1] for v in processos.values()):
+        print('Há processo de outro usuário: o agente pode estar rodando como outro')
+        print('usuário que o do login. A etapa 2 teria de rodar na sessão de quem loga.')
+    print('')
 
 
 def limpar_texto_erro(e):
@@ -7241,6 +7304,7 @@ API_CACHE_GUARDA = 60          # envios fora dos alvos guardados no cache (o app
 API_RECUO_LOGIN_HORAS = 6      # login recusado: senha errada repetida trava a conta
 API_FOTO_JANELA_DIAS = 7       # envio de período mais antigo que isso não mexe no Saldo
 SITUACOES_FINAIS = ('validado', 'com_erro')
+API_LEITOR_VERSAO = 2  # 2: lê os campos dentro de "result" (02/12)
 NOME_FORMULA = {'md5': 'MD5 do XML', 'sha1': 'SHA-1 do XML', 'sha256': 'SHA-256 do XML',
                 'md5_limpo': 'MD5 do XML sem BOM e espaços nas pontas',
                 'sha1_limpo': 'SHA-1 do XML sem BOM e espaços nas pontas',
@@ -7330,13 +7394,29 @@ def data_da_api(valor):
 
 def envio_da_resposta(conteudo):
     """O que interessa da consulta, sem texto livre: período, transmissão,
-    validação e se veio mensagem. A ANVISA não manda campo de situação: com
-    validação e sem mensagem é 'validado'; com mensagem, 'com_erro'; sem
-    validação, 'processando'. None quando a resposta não tem o formato."""
+    validação e a situação. None quando a resposta não é de um envio.
+
+    Formato antigo (até 26/11, campos soltos): a ANVISA não manda campo de
+    situação; com validação e sem mensagem é 'validado', com mensagem
+    'com_erro', sem validação 'processando'.
+
+    Formato novo (02/12: {"sucess": true, "result": {...}}): os nomes de
+    dentro ainda não foram vistos. Duas revisões acharam falso aceite em
+    toda regra montada por palpite, e falso aceite de remédio controlado é
+    o pior erro. Então aqui só se leem as datas, e a situação fica
+    'desconhecida' (ou 'processando', sem validação) até o relatório Login
+    SNGPC mostrar os campos de verdade e o leitor exato ser escrito."""
     registros, _ = forma_da_resposta(conteudo)
     if not registros:
         return None
-    reg = {texto(k).lower(): v for k, v in registros[0].items()}
+    topo = registros[0]
+    if not any(isinstance(v, dict) or (isinstance(v, list) and any(isinstance(i, dict) for i in v))
+               for v in topo.values()):
+        return envio_formato_antigo({texto(k).lower(): v for k, v in topo.items()})
+    return envio_formato_novo(topo)
+
+
+def envio_formato_antigo(reg):
     def campo(*pedacos):
         for k, v in reg.items():
             if all(p in k for p in pedacos):
@@ -7350,7 +7430,7 @@ def envio_da_resposta(conteudo):
         # na tela como "validado com erro" de um arquivo que a ANVISA não achou
         return None
     validacao = data_da_api(campo('data', 'validac'))
-    mensagem = texto(campo('mensagem')).strip()
+    mensagem = texto_da_mensagem(campo('mensagem'))
     if mensagem:
         situacao = 'com_erro'
     elif validacao:
@@ -7364,6 +7444,61 @@ def envio_da_resposta(conteudo):
         'validacao': validacao,
         'situacao': situacao,
         'temMensagem': bool(mensagem),
+    }
+
+
+def todos_os_campos(registro, fundo=0):
+    """[(chave em minúsculas, valor)] de todos os níveis e itens de lista."""
+    saida = []
+    if fundo > 4:
+        return saida
+    for k, v in (registro or {}).items():
+        nome = texto(k).lower()
+        if isinstance(v, dict):
+            saida += todos_os_campos(v, fundo + 1)
+        elif isinstance(v, list) and any(isinstance(i, dict) for i in v):
+            for item in v:
+                if isinstance(item, dict):
+                    saida += todos_os_campos(item, fundo + 1)
+        else:
+            saida.append((nome, v))
+    return saida
+
+
+def texto_da_mensagem(valor):
+    """Mensagem em texto; lista de mensagens vira uma só."""
+    if isinstance(valor, (list, tuple)):
+        return ' '.join(texto_da_mensagem(v) for v in valor).strip()
+    if isinstance(valor, dict):
+        return ' '.join(texto_da_mensagem(v) for v in valor.values()).strip()
+    return '' if valor is None else texto(valor).strip()
+
+
+def envio_formato_novo(topo):
+    """Só as datas; a situação não é decidida (ver envio_da_resposta)."""
+    campos = todos_os_campos(topo)
+
+    def data(*opcoes):
+        for pedacos in opcoes:
+            for k, v in campos:
+                if all(p in k for p in pedacos) and not isinstance(v, (dict, list)):
+                    d = data_da_api(v)
+                    if d:
+                        return d
+        return ''
+    de = data(('inicio', 'refer'), ('datainicial',), ('data_inicial',))[:10]
+    ate = data(('fim', 'refer'), ('datafinal',), ('data_final',))[:10]
+    transmissao = data(('data', 'transmiss'), ('data', 'receb'))
+    if not (de or transmissao):
+        return None
+    validacao = data(('data', 'validac'))
+    return {
+        'de': de,
+        'ate': ate,
+        'transmissao': transmissao,
+        'validacao': validacao,
+        'situacao': 'desconhecida' if validacao else 'processando',
+        'temMensagem': False,
     }
 
 
@@ -7410,6 +7545,11 @@ def atualizar_api_sngpc(conexao, config, chamar=None, agora=None):
         pass
     cache['_em'] = agora.isoformat(timespec='seconds')
     cache['_erro'] = ''
+    if cache.get('_leitor') != API_LEITOR_VERSAO:
+        # a versão que lê o formato novo (02/12) tenta de novo já os hashes
+        # que a anterior jogou fora e pôs para esperar um dia
+        cache['_falhas'] = {}
+        cache['_leitor'] = API_LEITOR_VERSAO
     try:
         cred, colunas_hash = credenciais_sngpc(conexao)
     except Exception as e:
@@ -7505,6 +7645,12 @@ def atualizar_api_sngpc(conexao, config, chamar=None, agora=None):
             # sincronização com uma fila de chamadas de 30 s cada
             cache['_erro'] = 'a API não respondeu bem (HTTP %s)' % (status or 'sem resposta')
             break
+        dados_200 = forma_da_resposta(conteudo)[0] if status == 200 else None
+        if dados_200 and any(dados_200[0].get(k) is True for k in ('sucess', 'success')):
+            # a ANVISA disse que achou, mas o agente não leu: na tela, e não
+            # calado (02/12: a resposta mudou de forma e ninguém soube).
+            # "Hash não encontrado" não entra aqui.
+            cache['_erro'] = 'a API respondeu num formato que o agente não lê; rode Login SNGPC'
         # 404 ou formato que não é envio: espera um dia para tentar de novo
         falhas[hash_] = (agora + datetime.timedelta(
             hours=API_RECUO_HASH_HORAS)).isoformat(timespec='seconds')
