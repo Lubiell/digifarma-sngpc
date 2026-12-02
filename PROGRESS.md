@@ -136,6 +136,15 @@ vez no servidor antes do primeiro módulo (`consultas.py`).
   navegadores/drivers rodam. Falta: rodar Login SNGPC de novo e, com os
   nomes reais, escrever o leitor exato do formato novo.
 
+- 02/12 (fim da tarde): o Login SNGPC mostrou (1) o formato novo exato:
+  {"sucess": true, "result": {"message", "statusCode": 200, "retorno": {os
+  6 campos de antes}}} — o agente agora lê o "retorno" com a regra antiga;
+  (2) o HASH_ULT_ENVIO aponta para o envio de 08/10 (período 07/10): o hash
+  do Digifarma está parado desde 08/10, e os aceites que vieram "pela API"
+  depois disso vieram dos hashes colados. Chamado ao Digifarma pendente.
+  (3) Sessão do site: Anvisa.exe aberto, mas sem chromedriver e sem Chrome
+  com porta de depuração; o diagnóstico passa a listar CefSharp e WebView2.
+
 ## Em andamento
 - 06/11: a ponte da cotação ficou sem sinal desde 02:51 — o servidor
   reiniciou de madrugada e parou na tela de entrada do Windows. Novo

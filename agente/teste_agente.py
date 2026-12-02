@@ -1896,6 +1896,27 @@ def principal():
     decididos = [(c, situacao_nova(c, ok)) for c in casos for ok in (True, False)
                  if situacao_nova(c, ok) not in ('desconhecida', 'processando')]
     conferir('API: formato novo nunca decide aceito nem recusado por palpite', not decididos, decididos)
+    # formato real visto no servidor em 02/12 (Login SNGPC), com valores trocados
+    def resposta_servidor(msg_validacao='', validacao='08/10/2026 23:00:02', sucesso=True, codigo=200):
+        return json.dumps({'sucess': sucesso, 'result': {
+            'message': 'Consulta realizada com sucesso', 'statusCode': codigo,
+            'retorno': {'DataFimReferencia': '07/10/2026 00:00:00', 'DataInicioReferencia': '07/10/2026 00:00:00',
+                        'DataTransmissao': '08/10/2026 17:00:07', 'DataValidacao': validacao,
+                        'Hash': 'E' * 32, 'MensagemValidacao': msg_validacao}}})
+    envio = ag.envio_da_resposta(resposta_servidor())
+    conferir('API: formato do servidor (result.retorno) sem mensagem e com validação é validado',
+             envio == {'de': '2026-10-07', 'ate': '2026-10-07', 'transmissao': '2026-10-08T17:00:07',
+                       'validacao': '2026-10-08T23:00:02', 'situacao': 'validado', 'temMensagem': False}, envio)
+    conferir('API: formato do servidor com MensagemValidacao é recusado',
+             ag.envio_da_resposta(resposta_servidor('CID10 inválido'))['situacao'] == 'com_erro')
+    conferir('API: formato do servidor sem validação é processando',
+             ag.envio_da_resposta(resposta_servidor(validacao=''))['situacao'] == 'processando')
+    conferir('API: formato do servidor com sucess false ou statusCode diferente de 200 não vira envio',
+             ag.envio_da_resposta(resposta_servidor(sucesso=False)) is None
+             and ag.envio_da_resposta(resposta_servidor(codigo=404)) is None)
+    conferir('API: formato do servidor dentro de texto JSON também é lido',
+             (ag.envio_da_resposta(json.dumps(resposta_servidor())) or {}).get('situacao') == 'validado')
+
     conferir('API: formato antigo com lista vazia continua no formato antigo',
              ag.envio_da_resposta(json.dumps({'DataInicioReferencia': '27/11/2026',
                                               'DataTransmissao': '01/12/2026 17:12:00',

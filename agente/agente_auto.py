@@ -6917,7 +6917,7 @@ def portas_do_chrome(rodar=None, temp_glob=None):
     try:
         r = rodar(['powershell', '-NoProfile', '-Command',
                    "Get-CimInstance Win32_Process | Where-Object { $_.Name -match "
-                   "'^(chrome|chromedriver|msedge|msedgedriver|anvisa)\\.exe$' } | "
+                   "'^(chrome|chromedriver|msedge|msedgedriver|msedgewebview2|cefsharp\\..*|anvisa)\\.exe$' } | "
                    "ForEach-Object { $_.Name + [char]9 + $_.CommandLine }"],
                   capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -7172,6 +7172,9 @@ def diagnostico_sem_porta(diag=None):
     if not processos:
         print('Nenhum chrome, chromedriver, msedge ou Anvisa.exe rodando agora.')
         return
+    if 'anvisa.exe' in processos and not any(n in processos for n in ('chromedriver.exe', 'msedgedriver.exe')):
+        print('O Anvisa.exe está aberto, mas sem chromedriver nem msedgedriver: ele não está')
+        print('controlando um navegador agora (ou usa um embutido, listado abaixo se houver).')
     for nome in sorted(processos):
         total, sem_linha, pipe = processos[nome]
         extra = []
@@ -7410,10 +7413,40 @@ def envio_da_resposta(conteudo):
     if not registros:
         return None
     topo = registros[0]
+    envelope = envio_do_envelope(topo)
+    if envelope is not False:
+        return envelope
     if not any(isinstance(v, dict) or (isinstance(v, list) and any(isinstance(i, dict) for i in v))
                for v in topo.values()):
         return envio_formato_antigo({texto(k).lower(): v for k, v in topo.items()})
     return envio_formato_novo(topo)
+
+
+def envio_do_envelope(topo):
+    """Formato visto no servidor em 02/12 (Login SNGPC):
+    {"sucess": true, "result": {"message": "...", "statusCode": 200,
+     "retorno": {DataInicioReferencia, DataFimReferencia, DataTransmissao,
+                 DataValidacao, Hash, MensagemValidacao}}}.
+    O "retorno" tem os mesmos seis campos do formato antigo e segue a mesma
+    regra; o "message" de cima é da consulta, não da validação. False quando
+    a resposta não tem esse envelope; None quando tem, mas a ANVISA não
+    respondeu bem (sucess diferente de true, statusCode diferente de 200)."""
+    chaves = {texto(k).lower(): v for k, v in topo.items()}
+    resultado = chaves.get('result')
+    if not isinstance(resultado, dict):
+        return False
+    dentro = {texto(k).lower(): v for k, v in resultado.items()}
+    retorno = dentro.get('retorno')
+    if not isinstance(retorno, dict):
+        return False
+    if chaves.get('sucess', chaves.get('success')) is not True:
+        return None
+    codigo = dentro.get('statuscode')
+    if codigo is not None and texto(codigo).strip() != '200':
+        return None
+    if any(isinstance(v, (dict, list)) for v in retorno.values()):
+        return False  # mais aninhado que o visto: cai no leitor só de datas
+    return envio_formato_antigo({texto(k).lower(): v for k, v in retorno.items()})
 
 
 def envio_formato_antigo(reg):
