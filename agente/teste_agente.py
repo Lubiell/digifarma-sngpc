@@ -1863,6 +1863,67 @@ def principal():
                                                 '15/10/2026 09:00:00', 'CID10 x'))['situacao'] == 'com_erro'
              and ag.envio_da_resposta(resposta_real('', '', '15/10/2026 07:00:00', ''))['situacao'] == 'processando')
 
+    # 02/12: a consulta passou a vir embrulhada em {"sucess": true, "result": {...}}
+    def resposta_nova(dentro, sucesso=True):
+        return json.dumps({'sucess': sucesso, 'result': dentro})
+    datas_ok = {'DataInicioReferencia': '2026-11-27T00:00:00', 'DataFimReferencia': '2026-11-30T00:00:00',
+                'DataTransmissao': '2026-12-01T17:12:00', 'DataValidacao': '2026-12-01T23:07:00'}
+
+    def situacao_nova(dentro, sucesso=True, fora=None):
+        corpo = {'sucess': sucesso, 'result': dentro}
+        corpo.update(fora or {})
+        e = ag.envio_da_resposta(json.dumps(corpo))
+        return e and e['situacao']
+    envio = ag.envio_da_resposta(resposta_nova({'dadosArquivo': dict(datas_ok), 'Mensagens': [],
+                                                'mensagem': 'Arquivo validado com sucesso'}))
+    conferir('API: formato novo, campos dentro de "result" e sucesso explícito, vira validado',
+             envio == {'de': '2026-11-27', 'ate': '2026-11-30', 'transmissao': '2026-12-01T17:12:00',
+                       'validacao': '2026-12-01T23:07:00', 'situacao': 'validado',
+                       'temMensagem': False}, envio)
+    envio = ag.envio_da_resposta(resposta_nova({
+        'dataInicial': '26/11/2026 09:05:00', 'dataFinal': '26/11/2026 09:05:00',
+        'dataRecebimento': '27/11/2026 09:05:00', 'dataValidacao': '27/11/2026 12:49:00',
+        'validacaoExecutada': 'SIM', 'foiAceito': 'SIM'}))
+    conferir('API: rótulos do site (Data Inicial, Recebimento, Foi aceito? SIM) viram validado',
+             envio and envio['de'] == '2026-11-26' and envio['transmissao'] == '2026-11-27T09:05:00'
+             and envio['situacao'] == 'validado', envio)
+    conferir('API: número em campo de status ou código de erro zero não vira recusa',
+             situacao_nova(dict(datas_ok, idValidacao=123, codigoErro=0, mensagem='Validado com sucesso'))
+             == 'validado')
+    conferir('API: formato novo validado sem sinal positivo não vira aceito',
+             situacao_nova(dict(datas_ok)) == 'desconhecida')
+    conferir('API: formato novo sem validação é processando',
+             situacao_nova({k: v for k, v in datas_ok.items() if k != 'DataValidacao'}) == 'processando')
+    # falso aceite (revisão de 02/12): todos tinham DataValidacao e viravam 'validado'
+    ruins = {
+        'sucess false com datas': (dict(datas_ok, mensagem='Arquivo validado com sucesso'), False, None),
+        'mensagem vazia em cima, erro dentro': (dict(datas_ok, MensagemValidacao='Arquivo com erro'),
+                                                True, {'mensagem': ''}),
+        'sucesso da consulta em cima, erro dentro': (dict(datas_ok, MensagemValidacao='erro'),
+                                                     True, {'mensagem': 'Consulta realizada com sucesso'}),
+        'Mensagens como lista de textos': (dict(datas_ok, Mensagens=['Tag invalida']), True, None),
+        'chave "erros"': (dict(datas_ok, erros=['CID10 x']), True, None),
+        'chave "message"': (dict(datas_ok, message='Lote inexistente'), True, None),
+        'erro no segundo item da lista': (dict(datas_ok, Mensagens=[{'mensagem': 'ok com sucesso'},
+                                                                    {'mensagem': 'erro x'}]), True, None),
+        '"insucesso"': (dict(datas_ok, mensagem='Validação finalizada com insucesso'), True, None),
+        '"sem sucesso"': (dict(datas_ok, mensagem='Validação sem sucesso'), True, None),
+        'situação "Recusado"': (dict(datas_ok, situacao='Recusado'), True, None),
+        'foi aceito "NAO"': (dict(datas_ok, foiAceito='NAO', mensagem='Validado com sucesso'), True, None),
+        'status falso': (dict(datas_ok, status=False), True, None),
+        'código de erro diferente de zero': (dict(datas_ok, codigoErro=12, mensagem='Validado com sucesso'), True, None),
+    }
+    errados = {nome: situacao_nova(d, ok, fora) for nome, (d, ok, fora) in ruins.items()
+               if situacao_nova(d, ok, fora) != 'com_erro'}
+    conferir('API: formato novo nunca vira aceito com sinal de erro, sucess false ou mensagem incerta',
+             not errados, errados)
+    conferir('API: formato antigo continua igual (sem mensagem e com validação é validado)',
+             ag.envio_da_resposta(json.dumps({'DataInicioReferencia': '27/11/2026', 'DataTransmissao': '01/12/2026 17:12:00',
+                                              'DataValidacao': '01/12/2026 23:07:00', 'MensagemValidacao': ''}))['situacao']
+             == 'validado')
+    conferir('API: formato novo sem datas (hash não achado) não vira envio',
+             ag.envio_da_resposta(resposta_nova({'mensagem': 'Hash não encontrado'}, False)) is None)
+
     conferir('API: "hash não encontrado" não vira envio',
              ag.envio_da_resposta(json.dumps({'mensagem': 'Arquivo nao encontrado'})) is None)
 
@@ -2813,13 +2874,22 @@ def principal():
         f.write('51234\n/devtools/browser/x\n')
 
     class Rodado:
-        stdout = ('"C:\\chrome.exe" --type=renderer --remote-debugging-port=0\n'
-                  '"C:\\chrome.exe" --remote-debugging-port=0 --user-data-dir="%s" data:,\n'
-                  '"C:\\chrome.exe" --remote-debugging-port=9333\n'
-                  '"C:\\chrome.exe" --no-first-run\n' % perfil).encode('utf-8')
+        stdout = ('chrome.exe\t"C:\\chrome.exe" --type=renderer --remote-debugging-port=0\n'
+                  'chrome.exe\t"C:\\chrome.exe" --remote-debugging-port=0 --user-data-dir="%s" data:,\n'
+                  'chrome.exe\t"C:\\chrome.exe" --remote-debugging-port=9333\n'
+                  'chrome.exe\t"C:\\chrome.exe" --no-first-run\n'
+                  'chromedriver.exe\t\n'
+                  'Anvisa.exe\t"C:\\Digifarma\\Anvisa.exe"\n' % perfil).encode('utf-8')
     portas = ag.portas_do_chrome(rodar=lambda *a, **k: Rodado(), temp_glob=[])
     conferir('sessão: porta pela linha do Chrome e pelo DevToolsActivePort, sem processo filho',
              [p for p, _ in portas] == [51234, 9333], portas)
+    saida = io.StringIO()
+    with contextlib.redirect_stdout(saida):
+        ag.diagnostico_sem_porta()
+    conferir('sessão: sem porta, diz o que roda e o processo de outro usuário',
+             'chrome.exe' in saida.getvalue() and '4 processo(s)' in saida.getvalue()
+             and 'chromedriver.exe' in saida.getvalue() and 'outro usuário' in saida.getvalue()
+             and 'Digifarma' not in saida.getvalue(), saida.getvalue())
 
     def sem_ps(*a, **k):
         raise OSError('sem powershell')
@@ -2852,6 +2922,32 @@ def principal():
     except RuntimeError:
         fora = True
     conferir('sessão: só conversa com Chrome deste computador', fora)
+
+    # 02/12: resposta que o agente não lê aparece como erro, não calada
+    guardados_api = (ag.credenciais_sngpc, ag.ARQUIVO_CACHE_API)
+    try:
+        ag.ARQUIVO_CACHE_API = os.path.join(pasta, 'cache_formato.json')
+        ag.credenciais_sngpc = lambda _c: ({'email': 'a@b', 'senha': 's', 'cnpj': '1',
+                                           'hashes': [('HASH_ULT_ENVIO', 'C' * 32)]}, ['HASH_ULT_ENVIO'])
+
+        def chamar_estranha(metodo, url, corpo=None, token=None, timeout=30):
+            if metodo == 'POST':
+                return 200, json.dumps('tok')
+            return 200, json.dumps({'sucess': True, 'result': {'x': 1, 'y': 2, 'z': 3}})
+        ag.atualizar_api_sngpc(None, dict(ag.CONFIG_PADRAO, pasta_xml=pasta), chamar=chamar_estranha,
+                               agora=datetime.datetime(2026, 12, 2, 10, 0))
+        publicado = ag.envios_da_api_em_cache()
+        conferir('API: resposta em formato que o agente não lê vira erro na tela',
+                 'formato que o agente não lê' in publicado['erro'], publicado)
+    finally:
+        ag.credenciais_sngpc, ag.ARQUIVO_CACHE_API = guardados_api
+    saida = io.StringIO()
+    with contextlib.redirect_stdout(saida):
+        ag.imprimir_campos_da_api({'sucess': True, 'result': {'DataValidacao': '01/12/2026',
+                                                              'Hash': 'D' * 32}}, [])
+    conferir('Login SNGPC: mostra os campos de dentro de "result", sem o hash',
+             'DataValidacao' in saida.getvalue() and 'D' * 32 not in saida.getvalue()
+             and 'Hash' in saida.getvalue(), saida.getvalue())
 
     hash_a, hash_b = 'A' * 32, 'B' * 32
     abas = json.dumps([
