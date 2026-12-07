@@ -7307,7 +7307,7 @@ API_CACHE_GUARDA = 60          # envios fora dos alvos guardados no cache (o app
 API_RECUO_LOGIN_HORAS = 6      # login recusado: senha errada repetida trava a conta
 API_FOTO_JANELA_DIAS = 7       # envio de período mais antigo que isso não mexe no Saldo
 SITUACOES_FINAIS = ('validado', 'com_erro')
-API_LEITOR_VERSAO = 2  # 2: lê os campos dentro de "result" (02/12)
+API_LEITOR_VERSAO = 3  # 2: lê os campos dentro de "result" (02/12); 3: sem falso aceite (07/12)
 NOME_FORMULA = {'md5': 'MD5 do XML', 'sha1': 'SHA-1 do XML', 'sha256': 'SHA-256 do XML',
                 'md5_limpo': 'MD5 do XML sem BOM e espaços nas pontas',
                 'sha1_limpo': 'SHA-1 do XML sem BOM e espaços nas pontas',
@@ -7385,13 +7385,18 @@ def descobrir_formula_do_hash(hashes_conhecidos, arquivados):
 
 
 def data_da_api(valor):
-    """'08/10/2026 23:00:02' (ou ISO) em 'AAAA-MM-DDTHH:MM:SS'; '' se não der."""
+    """'08/10/2026 23:00:02' (ou ISO) em 'AAAA-MM-DDTHH:MM:SS'; '' se não der.
+
+    Ano antes de 2000 também é '': a API da ANVISA é .NET, e lá data vazia
+    sai como 01/01/0001. Lida como data, ela virava "validado" sem a ANVISA
+    ter validado nada — falso aceite."""
     t = texto(valor).strip()
     for formato in ('%d/%m/%Y %H:%M:%S', '%d/%m/%Y', '%Y-%m-%dT%H:%M:%S', '%Y-%m-%d'):
         try:
-            return datetime.datetime.strptime(t[:19], formato).isoformat()
+            data = datetime.datetime.strptime(t[:19], formato)
         except ValueError:
             continue
+        return data.isoformat() if data.year >= 2000 else ''
     return ''
 
 
@@ -7463,7 +7468,13 @@ def envio_formato_antigo(reg):
         # na tela como "validado com erro" de um arquivo que a ANVISA não achou
         return None
     validacao = data_da_api(campo('data', 'validac'))
-    mensagem = texto_da_mensagem(campo('mensagem'))
+    # TODOS os campos de mensagem, não só o primeiro: com MensagemValidacao
+    # vazia e um MensagemErro preenchido, ler só o primeiro dava "validado"
+    # para um arquivo recusado
+    # só texto conta: um TemMensagem false ou QtdMensagens 0 viraria "False"
+    # e "0", e o envio, recusado por engano
+    mensagem = texto_da_mensagem([v for k, v in reg.items() if 'mensagem' in k
+                                  and not isinstance(v, (bool, int, float))])
     if mensagem:
         situacao = 'com_erro'
     elif validacao:
@@ -7582,6 +7593,12 @@ def atualizar_api_sngpc(conexao, config, chamar=None, agora=None):
         # a versão que lê o formato novo (02/12) tenta de novo já os hashes
         # que a anterior jogou fora e pôs para esperar um dia
         cache['_falhas'] = {}
+        # 07/12: o leitor anterior dava "validado" com a data vazia do .NET
+        # (01/01/0001). Validado é final e não seria consultado de novo; sem
+        # validação de verdade, sai do cache e volta para a fila.
+        cache['envios'] = {h: e for h, e in (cache.get('envios') or {}).items()
+                           if not (isinstance(e, dict) and e.get('situacao') == 'validado'
+                                   and not data_da_api(e.get('validacao')))}
         cache['_leitor'] = API_LEITOR_VERSAO
     try:
         cred, colunas_hash = credenciais_sngpc(conexao)
@@ -7644,6 +7661,9 @@ def atualizar_api_sngpc(conexao, config, chamar=None, agora=None):
             return False
     pendentes = [h for h in alvos
                  if (envios.get(h) or {}).get('situacao') not in SITUACOES_FINAIS and not em_recuo(h)]
+    # 'desconhecida' por último: o leitor não decide esses, e repeti-los
+    # toda hora ocupava as 25 consultas e deixava sem resposta um envio novo
+    pendentes.sort(key=lambda h: (envios.get(h) or {}).get('situacao') == 'desconhecida')
     if not pendentes:
         gravar_cache_api(cache)
         return
@@ -7669,6 +7689,10 @@ def atualizar_api_sngpc(conexao, config, chamar=None, agora=None):
             envio['consultadoEm'] = cache['_em']
             envios[hash_] = envio
             falhas.pop(hash_, None)
+            if envio.get('situacao') == 'desconhecida':
+                # a resposta não muda de hora em hora: uma vez por dia basta
+                falhas[hash_] = (agora + datetime.timedelta(
+                    hours=API_RECUO_HASH_HORAS)).isoformat(timespec='seconds')
             continue
         if status in (401, 403):
             cache['_erro'] = 'a API recusou a consulta (HTTP %s)' % status
