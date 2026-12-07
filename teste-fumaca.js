@@ -830,5 +830,45 @@ conferir('texto que vai para innerHTML tem as tags escapadas', () => {
   igual(exportado.html(null), '', 'nulo');
 });
 
-console.log(falhas ? `\n${falhas} falha(s)\n` : '\nTudo passou.\n');
-process.exit(falhas ? 1 : 0);
+if (exportado.piorEnvio) {
+  conferir('aceites: envio desconhecido pesa mais que um validado do mesmo dia', () => {
+    const p = exportado.piorEnvio([{ situacao: 'validado', transmissao: '2026-12-01T10:00:00' },
+      { situacao: 'desconhecida', transmissao: '2026-12-01T09:00:00' }]);
+    igual(p.situacao, 'desconhecida', 'desconhecida vence validado');
+    igual(exportado.piorEnvio([{ situacao: 'desconhecida' }, { situacao: 'com_erro' }]).situacao, 'com_erro', 'erro vence');
+  });
+}
+
+/* O fetch do sw.js tem de ser rede-primeiro: com cache-first o celular com
+   o app instalado ficava com o app.js velho. Roda o handler de verdade, num
+   sandbox, com rede e cache falsos. */
+async function respostaDoSw({ rede, cache }) {
+  let ouvinte;
+  const self = { addEventListener: (t, f) => { if (t === 'fetch') ouvinte = f; }, location: { origin: 'https://exemplo' } };
+  const caches = {
+    match: async () => cache,
+    open: async () => ({ put: async () => {} })
+  };
+  const fetchFalso = async () => { if (rede === null) throw new Error('offline'); return rede; };
+  vm.runInNewContext(textoSw, { self, caches, fetch: fetchFalso, URL, Request: function () {}, Promise, console });
+  let resposta;
+  ouvinte({ request: { url: 'https://exemplo/app.js', method: 'GET', mode: 'no-cors' }, respondWith: (p) => { resposta = p; } });
+  return resposta;
+}
+const respostaFalsa = (corpo) => ({ ok: true, corpo, clone() { return this; } });
+const sequenciaAsync = (async () => {
+  try {
+    const r1 = await respostaDoSw({ rede: respostaFalsa('nova'), cache: respostaFalsa('velha') });
+    igual(r1.corpo, 'nova', 'com rede, a resposta tem de ser a da rede (nao cache-first)');
+    const r2 = await respostaDoSw({ rede: null, cache: respostaFalsa('velha') });
+    igual(r2.corpo, 'velha', 'sem rede, vem do cache');
+    ok('sw.js: fetch é rede-primeiro e cai para o cache offline');
+  } catch (e) {
+    erro('sw.js: fetch e rede-primeiro e cai para o cache offline', e.message);
+  }
+})();
+
+sequenciaAsync.then(() => {
+  console.log(falhas ? `\n${falhas} falha(s)\n` : '\nTudo passou.\n');
+  process.exit(falhas ? 1 : 0);
+});

@@ -50,7 +50,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 }
 h1,h2,h3{margin:0;font-weight:750;letter-spacing:-.01em}
 h2{font-size:22px}
-h3{font-size:16px;text-transform:uppercase;letter-spacing:.08em}
+h3{font-size:16px}
 .sublinha{margin:6px 0 14px;color:var(--tinta-fraca);font-size:14px}
 .dia-vendas{margin:18px 0 4px;font-size:14px;font-weight:700;color:var(--tinta);border-bottom:1px solid var(--linha);padding-bottom:4px}
 .nota{margin:12px 0 0;font-size:12.5px;color:var(--tinta-fraca);border-left:3px solid var(--linha);padding-left:10px}
@@ -68,11 +68,11 @@ h3{font-size:16px;text-transform:uppercase;letter-spacing:.08em}
 
 .campo{display:block;margin:14px 0}
 .campo>span{
-  display:block;font-size:12px;letter-spacing:.08em;text-transform:uppercase;
+  display:block;font-size:12px;
   color:var(--tinta-fraca);margin-bottom:6px;font-weight:650;
 }
 .campo input,.campo select{width:100%;padding:12px;border:1px solid var(--linha);border-radius:6px;background:#fff}
-.campo input:focus,.botao:focus-visible,.nav-item:focus-visible,.cartao-numero:focus-visible{
+.campo input:focus,.botao:focus-visible,.botao-menu:focus-visible,.nav-item:focus-visible,.cartao-numero:focus-visible{
   outline:3px solid var(--tarja);outline-offset:2px;
 }
 
@@ -86,7 +86,7 @@ h3{font-size:16px;text-transform:uppercase;letter-spacing:.08em}
 .botao-fantasma{color:var(--tinta-fraca);border-color:var(--linha);background:#fff}
 .botao-perigo{background:var(--vermelho);color:#fff}
 .botao:disabled{opacity:.5;cursor:not-allowed}
-.chip{border:1px solid var(--linha);background:#fff;border-radius:999px;padding:8px 14px;cursor:pointer;min-height:40px}
+.chip{border:1px solid var(--linha);background:#fff;border-radius:999px;padding:8px 14px;cursor:pointer;min-height:44px}
 .chip[aria-pressed="true"]{background:var(--tarja);border-color:var(--tarja);color:#fff}
 .grupo-chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
 
@@ -143,7 +143,7 @@ main{padding:16px 16px 32px;max-width:900px;margin:0 auto}
   padding:14px 10px;text-align:center;cursor:pointer;border-top:4px solid var(--tarja);
 }
 .cartao-numero strong{display:block;font-size:28px;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
-.cartao-numero span{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--tinta-fraca)}
+.cartao-numero span{font-size:12px;color:var(--tinta-fraca)}
 .cartao-numero.alerta{border-top-color:var(--vermelho)}
 .cartao-numero.alerta strong{color:var(--vermelho)}
 
@@ -152,7 +152,7 @@ main{padding:16px 16px 32px;max-width:900px;margin:0 auto}
   padding:16px;margin-top:14px;
 }
 .dados{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;margin:12px 0 0;font-size:14px}
-.dados dt{color:var(--tinta-fraca);font-size:12px;text-transform:uppercase;letter-spacing:.06em;font-weight:650}
+.dados dt{color:var(--tinta-fraca);font-size:12px;font-weight:650}
 .dados dd{margin:0;font-variant-numeric:tabular-nums}
 
 .barra-comando{
@@ -190,7 +190,7 @@ main{padding:16px 16px 32px;max-width:900px;margin:0 auto}
 .linha-detalhe dl{display:grid;grid-template-columns:fit-content(55%) minmax(0,1fr);gap:5px 14px;margin:0}
 /* lote ou EAN comprido sem espaço estourava a linha a 390 px */
 .linha-titulo,.linha-meta,.linha-detalhe dd{overflow-wrap:anywhere;min-width:0}
-.linha-detalhe dt{color:var(--tinta-fraca);font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+.linha-detalhe dt{color:var(--tinta-fraca);font-size:12px}
 .linha-detalhe dd{margin:0;font-variant-numeric:tabular-nums}
 .motivo{
   margin:10px 0 0;padding:8px 10px;border-radius:6px;
@@ -203,7 +203,7 @@ main{padding:16px 16px 32px;max-width:900px;margin:0 auto}
   padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
 }
 .aceite-data{font-weight:700;font-variant-numeric:tabular-nums}
-.estado{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:3px 8px;border-radius:999px}
+.estado{font-size:12px;font-weight:700;padding:3px 8px;border-radius:999px}
 .estado-aceito{background:var(--verde-claro);color:var(--verde)}
 .estado-recusado{background:var(--vermelho-claro);color:var(--vermelho)}
 .estado-pendente{background:var(--ambar-claro);color:var(--ambar)}
