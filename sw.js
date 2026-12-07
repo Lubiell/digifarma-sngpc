@@ -1,10 +1,10 @@
 /* FARMÁCIA — SNGPC: service worker
    Casca em cache para o app abrir offline. Dados nunca são cacheados:
    o Firebase cuida da fila offline e sincroniza quando a conexão volta. */
-/* Trocar esta versao e o que faz o navegador buscar a casca de novo: o
-   fetch aqui e rede-primeiro (cache so offline), e o activate apaga todo
-   cache cujo nome nao seja este. Publicar sem trocar deixa quem ja abriu o app vendo a versao
-   antiga para sempre. */
+/* O fetch aqui e rede-primeiro: online, o app sempre vem da rede; o cache
+   so entra offline. Trocar esta versao ainda vale: o activate apaga todo
+   cache cujo nome nao seja este, e o navegador so reinstala o service
+   worker quando este arquivo muda. */
 const VERSAO = 'farmacia-sngpc-v54';
 const CASCA = [
   './',
