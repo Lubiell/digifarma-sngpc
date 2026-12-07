@@ -8279,14 +8279,16 @@ def aplicar_config(config, pedido):
     configuração de longe só é aceitável se ficar registrado o que era."""
     chave = texto(pedido.get('chave'))
 
-    # DESLIGAR a escrita é a única exceção, e ela é segura por ser de mão
-    # única: o app pode fechar a porta, nunca abri-la. Ligar continua sendo
-    # ato local, no servidor, porque é a direção perigosa.
+    # A escrita no Digifarma é a única exceção. DESLIGAR de longe vale a
+    # qualquer hora e é definitivo. LIGAR de longe também passa, mas sempre
+    # com prazo (JANELA_AJUSTE_MINUTOS): fecha sozinha, sem depender de
+    # alguém lembrar. (Antes este comentário dizia que ligar era só local;
+    # o prazo é o que tornou o ligar de longe aceitável.)
     #
-    # A assimetria não é preciosismo. A escrita foi ligada num dia em que a
-    # farmácia estava no servidor, e ficou ligada porque no dia seguinte não
-    # estava mais — com os botões que gravam no Digifarma vivos num celular
-    # que fica no balcão. Uma trava que não dá para desarmar de longe acaba
+    # Desligar de longe e o prazo não são preciosismo. A escrita foi ligada
+    # num dia em que a farmácia estava no servidor, e ficou ligada porque no
+    # dia seguinte não estava mais — com os botões que gravam no Digifarma
+    # vivos num celular que fica no balcão. Uma trava que não dá para desarmar de longe acaba
     # ficando armada.
     if chave == 'permitir_ajuste_estoque':
         ligar = texto(pedido.get('valor')).lower() in ('true', 'sim', 's', '1', 'on')
