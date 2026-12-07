@@ -1928,6 +1928,10 @@ def principal():
     com_outra['result']['retorno'].update(MensagemValidacao=None, MensagemErro='', Mensagem='CID10 inválido')
     conferir('API: mensagem nula seguida de outra preenchida também é recusa',
              ag.envio_da_resposta(json.dumps(com_outra))['situacao'] == 'com_erro')
+    sem_texto = json.loads(resposta_servidor())
+    sem_texto['result']['retorno'].update(TemMensagem=False, QtdMensagens=0)
+    conferir('API: campo de mensagem sim/não ou número não é recusa',
+             ag.envio_da_resposta(json.dumps(sem_texto))['situacao'] == 'validado')
 
     conferir('API: formato antigo com lista vazia continua no formato antigo',
              ag.envio_da_resposta(json.dumps({'DataInicioReferencia': '27/11/2026',
@@ -2055,6 +2059,21 @@ def principal():
                  not any(hash_15 in u for u in chamadas), chamadas)
         ag.atualizar_api_sngpc(None, cfg_api, chamar=chamar_auto, agora=agora_api + datetime.timedelta(hours=25))
         conferir('API: "desconhecida" é consultada de novo depois de um dia',
+                 any(hash_15 in u for u in chamadas), chamadas)
+
+        # aceite falso gravado pelo leitor anterior (data 01/01/0001) sai do
+        # cache na troca de versão e é consultado de novo
+        with open(ag.ARQUIVO_CACHE_API, encoding='utf-8') as f:
+            velho = json.load(f)
+        velho['_leitor'] = 2
+        velho['_falhas'] = {}
+        velho['envios'][hash_15] = {'de': '2026-10-13', 'transmissao': '2026-10-15T07:21:00',
+                                    'validacao': '0001-01-01T00:00:00', 'situacao': 'validado'}
+        with open(ag.ARQUIVO_CACHE_API, 'w', encoding='utf-8') as f:
+            json.dump(velho, f)
+        chamadas.clear()
+        ag.atualizar_api_sngpc(None, cfg_api, chamar=chamar_auto, agora=agora_api + datetime.timedelta(hours=30))
+        conferir('API: "validado" sem validação de verdade do leitor anterior é consultado de novo',
                  any(hash_15 in u for u in chamadas), chamadas)
         os.remove(ag.ARQUIVO_CACHE_API)
         respostas_api[hash_15] = resposta_real('13/10/2026 00:00:00', '14/10/2026 00:00:00',

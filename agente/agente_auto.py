@@ -7307,7 +7307,7 @@ API_CACHE_GUARDA = 60          # envios fora dos alvos guardados no cache (o app
 API_RECUO_LOGIN_HORAS = 6      # login recusado: senha errada repetida trava a conta
 API_FOTO_JANELA_DIAS = 7       # envio de período mais antigo que isso não mexe no Saldo
 SITUACOES_FINAIS = ('validado', 'com_erro')
-API_LEITOR_VERSAO = 2  # 2: lê os campos dentro de "result" (02/12)
+API_LEITOR_VERSAO = 3  # 2: lê os campos dentro de "result" (02/12); 3: sem falso aceite (07/12)
 NOME_FORMULA = {'md5': 'MD5 do XML', 'sha1': 'SHA-1 do XML', 'sha256': 'SHA-256 do XML',
                 'md5_limpo': 'MD5 do XML sem BOM e espaços nas pontas',
                 'sha1_limpo': 'SHA-1 do XML sem BOM e espaços nas pontas',
@@ -7471,7 +7471,10 @@ def envio_formato_antigo(reg):
     # TODOS os campos de mensagem, não só o primeiro: com MensagemValidacao
     # vazia e um MensagemErro preenchido, ler só o primeiro dava "validado"
     # para um arquivo recusado
-    mensagem = texto_da_mensagem([v for k, v in reg.items() if 'mensagem' in k])
+    # só texto conta: um TemMensagem false ou QtdMensagens 0 viraria "False"
+    # e "0", e o envio, recusado por engano
+    mensagem = texto_da_mensagem([v for k, v in reg.items() if 'mensagem' in k
+                                  and not isinstance(v, (bool, int, float))])
     if mensagem:
         situacao = 'com_erro'
     elif validacao:
@@ -7590,6 +7593,12 @@ def atualizar_api_sngpc(conexao, config, chamar=None, agora=None):
         # a versão que lê o formato novo (02/12) tenta de novo já os hashes
         # que a anterior jogou fora e pôs para esperar um dia
         cache['_falhas'] = {}
+        # 07/12: o leitor anterior dava "validado" com a data vazia do .NET
+        # (01/01/0001). Validado é final e não seria consultado de novo; sem
+        # validação de verdade, sai do cache e volta para a fila.
+        cache['envios'] = {h: e for h, e in (cache.get('envios') or {}).items()
+                           if not (isinstance(e, dict) and e.get('situacao') == 'validado'
+                                   and not data_da_api(e.get('validacao')))}
         cache['_leitor'] = API_LEITOR_VERSAO
     try:
         cred, colunas_hash = credenciais_sngpc(conexao)
