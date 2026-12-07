@@ -8288,8 +8288,8 @@ def aplicar_config(config, pedido):
     # Desligar de longe e o prazo não são preciosismo. A escrita foi ligada
     # num dia em que a farmácia estava no servidor, e ficou ligada porque no
     # dia seguinte não estava mais — com os botões que gravam no Digifarma
-    # vivos num celular que fica no balcão. Uma trava que não dá para desarmar de longe acaba
-    # ficando armada.
+    # vivos num celular que fica no balcão. Uma trava que não dá para
+    # desarmar de longe acaba ficando armada.
     if chave == 'permitir_ajuste_estoque':
         ligar = texto(pedido.get('valor')).lower() in ('true', 'sim', 's', '1', 'on')
         atual_cfg = carregar_config()
