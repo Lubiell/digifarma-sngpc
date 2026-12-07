@@ -830,5 +830,60 @@ conferir('texto que vai para innerHTML tem as tags escapadas', () => {
   igual(exportado.html(null), '', 'nulo');
 });
 
-console.log(falhas ? `\n${falhas} falha(s)\n` : '\nTudo passou.\n');
-process.exit(falhas ? 1 : 0);
+conferir('aceites: envio desconhecido pesa mais que um validado do mesmo dia', () => {
+  const p = exportado.piorEnvio([{ situacao: 'validado', transmissao: '2026-12-01T10:00:00' },
+    { situacao: 'desconhecida', transmissao: '2026-12-01T09:00:00' }]);
+  igual(p.situacao, 'desconhecida', 'desconhecida vence validado');
+  igual(exportado.piorEnvio([{ situacao: 'desconhecida' }, { situacao: 'com_erro' }]).situacao, 'com_erro', 'erro vence');
+});
+
+/* O fetch do sw.js tem de ser rede-primeiro: com cache-first o celular com
+   o app instalado ficava com o app.js velho. Roda o handler de verdade, num
+   sandbox, com rede e cache falsos. */
+async function respostaDoSw({ rede, cache, navegacao = false, lenta = false }) {
+  let ouvinte;
+  const self = { addEventListener: (tipo, f) => { if (tipo === 'fetch') ouvinte = f; }, location: { origin: 'https://exemplo' } };
+  const guardados = [];
+  const caches = {
+    match: async (req) => (req === './index.html' ? (navegacao ? respostaFalsa('index') : null) : cache),
+    open: async () => ({ put: async (req, r) => { guardados.push(r.corpo); } })
+  };
+  const fetchFalso = () => (lenta ? new Promise(() => {}) : rede === null ? Promise.reject(new Error('offline')) : Promise.resolve(rede));
+  // a espera pela rede vira 0 ms so no caso da rede lenta
+  const espera = (f, ms) => setTimeout(f, lenta ? 0 : ms);
+  const Response = { error: () => ({ corpo: 'erro de rede' }) };
+  vm.runInNewContext(textoSw, { self, caches, fetch: fetchFalso, URL, Request: function () {}, Response, Promise, console, setTimeout: espera });
+  let resposta;
+  const pendentes = [];
+  ouvinte({ request: { url: 'https://exemplo/app.js', method: 'GET', mode: navegacao ? 'navigate' : 'no-cors' },
+    respondWith: (p) => { resposta = p; }, waitUntil: (p) => { pendentes.push(p); } });
+  const r = await resposta;
+  await Promise.all(pendentes);
+  return { r, guardados };
+}
+const respostaFalsa = (corpo, status = 200) => ({ ok: status >= 200 && status < 300, status, corpo, clone() { return this; } });
+const sequenciaAsync = (async () => {
+  try {
+    const a = await respostaDoSw({ rede: respostaFalsa('nova'), cache: respostaFalsa('velha') });
+    igual(a.r.corpo, 'nova', 'com rede, a resposta tem de ser a da rede (nao cache-first)');
+    igual(a.guardados.join(), 'nova', 'a resposta da rede vai para o cache');
+    const b = await respostaDoSw({ rede: null, cache: respostaFalsa('velha') });
+    igual(b.r.corpo, 'velha', 'sem rede, vem do cache');
+    const c = await respostaDoSw({ rede: null, cache: null, navegacao: true });
+    igual(c.r.corpo, 'index', 'sem rede e sem a pagina no cache, a navegacao abre o index.html');
+    const d = await respostaDoSw({ rede: null, cache: null });
+    igual(d.r.corpo, 'erro de rede', 'recurso fora do cache, sem rede: erro de rede, nao o index');
+    const e = await respostaDoSw({ rede: respostaFalsa('parcial', 206), cache: null });
+    igual(e.guardados.length, 0, 'resposta parcial (206) nao vai para o cache');
+    const f = await respostaDoSw({ lenta: true, cache: respostaFalsa('velha') });
+    igual(f.r.corpo, 'velha', 'rede que nao responde: depois da espera, abre do cache');
+    ok('sw.js: fetch é rede-primeiro e cai para o cache offline');
+  } catch (e) {
+    erro('sw.js: fetch e rede-primeiro e cai para o cache offline', e.message);
+  }
+})();
+
+sequenciaAsync.then(() => {
+  console.log(falhas ? `\n${falhas} falha(s)\n` : '\nTudo passou.\n');
+  process.exit(falhas ? 1 : 0);
+});

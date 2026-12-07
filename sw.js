@@ -1,11 +1,12 @@
 /* FARMÁCIA — SNGPC: service worker
    Casca em cache para o app abrir offline. Dados nunca são cacheados:
    o Firebase cuida da fila offline e sincroniza quando a conexão volta. */
-/* Trocar esta versao e o que faz o navegador buscar a casca de novo: o
-   fetch aqui e cache-first, e o activate apaga todo cache cujo nome nao
-   seja este. Publicar sem trocar deixa quem ja abriu o app vendo a versao
-   antiga para sempre. */
-const VERSAO = 'farmacia-sngpc-v53';
+/* O fetch aqui e rede-primeiro: online, o app sempre vem da rede; o cache
+   so entra offline. Trocar esta versao ainda vale: o activate apaga todo
+   cache cujo nome nao seja este, e o navegador so reinstala o service
+   worker quando este arquivo muda. */
+const VERSAO = 'farmacia-sngpc-v54';
+const ESPERA_REDE_MS = 4000;
 const CASCA = [
   './',
   './index.html',
@@ -43,15 +44,26 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   // Firebase e CDN sempre pela rede
   if (url.origin !== self.location.origin) return;
-  e.respondWith(
-    caches.match(e.request).then((achado) =>
-      achado || fetch(e.request).then((resp) => {
-        const copia = resp.clone();
-        caches.open(VERSAO).then((c) => c.put(e.request, copia));
-        return resp;
-      }).catch(() => caches.match('./index.html'))
-    )
-  );
+  // Rede primeiro: com cache-first o celular ficava com o app.js velho para
+  // sempre. O cache entra offline, e tambem quando a rede demora mais que
+  // ESPERA_REDE_MS (sinal fraco no balcao: "conectado", mas sem resposta).
+  const pedido = e.request;
+  const rede = fetch(pedido).then((resp) => {
+    if (resp && resp.status === 200) {
+      const copia = resp.clone();
+      e.waitUntil(caches.open(VERSAO).then((c) => c.put(pedido, copia)).catch(() => {}));
+    }
+    return resp;
+  });
+  const reserva = () => caches.match(pedido).then((achado) => achado
+    || (pedido.mode === 'navigate' ? caches.match('./index.html') : null)
+  ).then((r) => r || Response.error());
+  e.respondWith(new Promise((resolver) => {
+    let feito = false;
+    const usar = (r) => { if (!feito) { feito = true; resolver(r); } };
+    rede.then(usar, () => reserva().then(usar));
+    setTimeout(() => caches.match(pedido).then((achado) => { if (achado) usar(achado); }), ESPERA_REDE_MS);
+  }));
 });
 
 /* Avisos do agente (Firebase Cloud Messaging). O FCM entrega a mensagem

@@ -2241,7 +2241,9 @@ function envioDaApiPelaData(data) {
     .filter((e) => !e.arquivo && String(e.transmissao || '').slice(0, 10) === data));
 }
 
-const GRAVIDADE_API = { com_erro: 3, processando: 2, validado: 1 };
+// 'desconhecida' (formato novo da API) pesa como processando: nao pode ser
+// escondida por um envio validado do mesmo dia
+const GRAVIDADE_API = { com_erro: 3, processando: 2, desconhecida: 2, validado: 1 };
 function piorEnvio(lista) {
   if (!lista.length) return null;
   return [...lista].sort((x, y) => (GRAVIDADE_API[y.situacao] || 0) - (GRAVIDADE_API[x.situacao] || 0)
@@ -2568,5 +2570,5 @@ if (location.protocol === 'file:') {
 /* exposto para o teste de fumaça */
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { normalizar, combina, dataBR, estado, controladosVisiveis, pintarPonteiroSugerido, vendasPorDia,
-    pintarComando, pintarRelatorio, retornoSemResposta, detalheDoSaldo, pintarConfiancaDoSaldo, gravarPedido, pintarSaldo, envioDaApi, linhaDaApi, textoDaAtualizacao, textoXmlRede, hashesDoTexto, envioDaApiPelaData, reenvioAceito, hashParado, pintarAceites, datasDeEnvio, pintarRetornos, chaveDoPedido, envioDaApi, avisarDadoVelho, pintarRelatorio, comoLista, datasBR, temSaldo, doGrupo, pintarControlados, html };
+    pintarComando, pintarRelatorio, retornoSemResposta, detalheDoSaldo, pintarConfiancaDoSaldo, gravarPedido, pintarSaldo, envioDaApi, linhaDaApi, textoDaAtualizacao, textoXmlRede, hashesDoTexto, envioDaApiPelaData, reenvioAceito, hashParado, piorEnvio, pintarAceites, datasDeEnvio, pintarRetornos, chaveDoPedido, envioDaApi, avisarDadoVelho, pintarRelatorio, comoLista, datasBR, temSaldo, doGrupo, pintarControlados, html };
 }
