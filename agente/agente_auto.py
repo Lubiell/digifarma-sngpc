@@ -7385,13 +7385,18 @@ def descobrir_formula_do_hash(hashes_conhecidos, arquivados):
 
 
 def data_da_api(valor):
-    """'08/10/2026 23:00:02' (ou ISO) em 'AAAA-MM-DDTHH:MM:SS'; '' se não der."""
+    """'08/10/2026 23:00:02' (ou ISO) em 'AAAA-MM-DDTHH:MM:SS'; '' se não der.
+
+    Ano antes de 2000 também é '': a API da ANVISA é .NET, e lá data vazia
+    sai como 01/01/0001. Lida como data, ela virava "validado" sem a ANVISA
+    ter validado nada — falso aceite."""
     t = texto(valor).strip()
     for formato in ('%d/%m/%Y %H:%M:%S', '%d/%m/%Y', '%Y-%m-%dT%H:%M:%S', '%Y-%m-%d'):
         try:
-            return datetime.datetime.strptime(t[:19], formato).isoformat()
+            data = datetime.datetime.strptime(t[:19], formato)
         except ValueError:
             continue
+        return data.isoformat() if data.year >= 2000 else ''
     return ''
 
 
@@ -7463,7 +7468,10 @@ def envio_formato_antigo(reg):
         # na tela como "validado com erro" de um arquivo que a ANVISA não achou
         return None
     validacao = data_da_api(campo('data', 'validac'))
-    mensagem = texto_da_mensagem(campo('mensagem'))
+    # TODOS os campos de mensagem, não só o primeiro: com MensagemValidacao
+    # vazia e um MensagemErro preenchido, ler só o primeiro dava "validado"
+    # para um arquivo recusado
+    mensagem = texto_da_mensagem([v for k, v in reg.items() if 'mensagem' in k])
     if mensagem:
         situacao = 'com_erro'
     elif validacao:
@@ -7644,6 +7652,9 @@ def atualizar_api_sngpc(conexao, config, chamar=None, agora=None):
             return False
     pendentes = [h for h in alvos
                  if (envios.get(h) or {}).get('situacao') not in SITUACOES_FINAIS and not em_recuo(h)]
+    # 'desconhecida' por último: o leitor não decide esses, e repeti-los
+    # toda hora ocupava as 25 consultas e deixava sem resposta um envio novo
+    pendentes.sort(key=lambda h: (envios.get(h) or {}).get('situacao') == 'desconhecida')
     if not pendentes:
         gravar_cache_api(cache)
         return
@@ -7669,6 +7680,10 @@ def atualizar_api_sngpc(conexao, config, chamar=None, agora=None):
             envio['consultadoEm'] = cache['_em']
             envios[hash_] = envio
             falhas.pop(hash_, None)
+            if envio.get('situacao') == 'desconhecida':
+                # a resposta não muda de hora em hora: uma vez por dia basta
+                falhas[hash_] = (agora + datetime.timedelta(
+                    hours=API_RECUO_HASH_HORAS)).isoformat(timespec='seconds')
             continue
         if status in (401, 403):
             cache['_erro'] = 'a API recusou a consulta (HTTP %s)' % status

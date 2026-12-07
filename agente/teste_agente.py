@@ -1916,6 +1916,18 @@ def principal():
              and ag.envio_da_resposta(resposta_servidor(codigo=404)) is None)
     conferir('API: formato do servidor dentro de texto JSON também é lido',
              (ag.envio_da_resposta(json.dumps(resposta_servidor())) or {}).get('situacao') == 'validado')
+    # 07/12 (revisão): os dois caminhos de falso aceite achados no leitor
+    conferir('API: data vazia do .NET (01/01/0001) não é validação',
+             ag.envio_da_resposta(resposta_servidor(validacao='01/01/0001 00:00:00'))['situacao'] == 'processando'
+             and ag.envio_da_resposta(resposta_servidor(validacao='0001-01-01T00:00:00'))['situacao'] == 'processando'
+             and ag.data_da_api('01/01/1900') == '')
+    com_outra = json.loads(resposta_servidor())
+    com_outra['result']['retorno']['MensagemErro'] = 'Arquivo recusado'
+    conferir('API: qualquer campo de mensagem preenchido é recusa, não só o primeiro',
+             ag.envio_da_resposta(json.dumps(com_outra))['situacao'] == 'com_erro')
+    com_outra['result']['retorno'].update(MensagemValidacao=None, MensagemErro='', Mensagem='CID10 inválido')
+    conferir('API: mensagem nula seguida de outra preenchida também é recusa',
+             ag.envio_da_resposta(json.dumps(com_outra))['situacao'] == 'com_erro')
 
     conferir('API: formato antigo com lista vazia continua no formato antigo',
              ag.envio_da_resposta(json.dumps({'DataInicioReferencia': '27/11/2026',
@@ -2029,6 +2041,21 @@ def principal():
         ag.atualizar_api_sngpc(None, cfg_api, chamar=chamar_lenta, agora=agora_api)
         conferir('API: sem resposta na consulta para a rodada (não segura a sincronização)',
                  len(lentas) == 2, lentas)
+
+        # 'desconhecida' não é repetida toda hora nem passa na frente de envio novo
+        os.remove(ag.ARQUIVO_CACHE_API)
+        respostas_api[hash_15] = resposta_nova({'dadosArquivo': dict(datas_ok)})
+        chamadas.clear()
+        ag.atualizar_api_sngpc(None, cfg_api, chamar=chamar_auto, agora=agora_api)
+        conferir('API: formato que o leitor não decide fica "desconhecida"',
+                 any(e['situacao'] == 'desconhecida' for e in ag.envios_da_api_em_cache()['envios']))
+        chamadas.clear()
+        ag.atualizar_api_sngpc(None, cfg_api, chamar=chamar_auto, agora=agora_api + datetime.timedelta(hours=2))
+        conferir('API: "desconhecida" espera um dia, não é consultada de hora em hora',
+                 not any(hash_15 in u for u in chamadas), chamadas)
+        ag.atualizar_api_sngpc(None, cfg_api, chamar=chamar_auto, agora=agora_api + datetime.timedelta(hours=25))
+        conferir('API: "desconhecida" é consultada de novo depois de um dia',
+                 any(hash_15 in u for u in chamadas), chamadas)
         os.remove(ag.ARQUIVO_CACHE_API)
         respostas_api[hash_15] = resposta_real('13/10/2026 00:00:00', '14/10/2026 00:00:00',
                                                '15/10/2026 07:21:00', '15/10/2026 09:42:00')
