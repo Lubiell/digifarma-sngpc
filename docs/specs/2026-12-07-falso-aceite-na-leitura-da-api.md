@@ -49,6 +49,6 @@ não faz sentido) — nunca o contrário.
 ## Testes
 `agente/teste_agente.py`: data 01/01/0001 (dois formatos) e 01/01/1900;
 `MensagemErro` preenchido; `MensagemValidacao` nula com `Mensagem`
-preenchida; "desconhecida" não reconsultada em 2 h e reconsultada em 25 h.
+preenchida; "desconhecida" não reconsultada em 2 h e reconsultada em 25 h;
 campo sim/não ou número com "mensagem" no nome; "validado" com data
 01/01/0001 gravado pelo leitor anterior é consultado de novo.
