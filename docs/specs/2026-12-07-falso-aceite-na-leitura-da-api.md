@@ -1,6 +1,6 @@
 # Falso aceite na leitura da API do SNGPC (07/12/2026)
 
-Status: aguardando o ok da farmácia (PR em rascunho, sem merge).
+Status: aprovada pela farmácia em 23/12/2026.
 
 ## Problema
 A revisão do projeto em 07/12 achou dois casos em que o agente marcaria um
