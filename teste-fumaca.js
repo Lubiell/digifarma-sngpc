@@ -621,7 +621,13 @@ if (exportado.hashParado) {
       // 02/12: hash parado no envio de 26/11, XML de 27/11 e 01/12 arquivados
       exportado.estado.inventario = { enviosConhecidos: ['2026-11-26', '2026-11-27', '2026-12-01'],
         apiSngpc: { envioDoDigifarma: { transmissao: '2026-11-26T17:22:00' } } };
-      igual(JSON.stringify(exportado.hashParado()), '{"doHash":"2026-11-26","depois":"2026-12-01"}', 'parado');
+      igual(JSON.stringify(exportado.hashParado()), '{"doHash":"2026-11-26","faltam":["2026-11-27","2026-12-01"]}', 'parado');
+      // 23/12: colado o relatório, o aviso continuava aceso para sempre
+      exportado.estado.inventario.apiSngpc.envios = [{ arquivo: '', transmissao: '2026-11-27T09:05:00', situacao: 'validado' }];
+      igual(exportado.hashParado().faltam.join(), '2026-12-01', 'o que a API respondeu sai do aviso');
+      exportado.estado.aceites = { '2026-12-01': { status: 'aceito' } };
+      igual(exportado.hashParado(), null, 'tudo conferido: sem aviso');
+      exportado.estado.aceites = {};
       exportado.estado.inventario = { enviosConhecidos: ['2026-11-26', '2026-12-01'],
         apiSngpc: { envioDoDigifarma: { transmissao: '2026-12-01T17:12:00' } } };
       igual(exportado.hashParado(), null, 'hash em dia');
@@ -666,15 +672,30 @@ if (exportado.hashesDoTexto && exportado.envioDaApiPelaData) {
         envio: { data: '2026-10-18', arquivoXml: 'sngpc_2026-10-19.xml' },
         enviosConhecidos: ['2026-10-17', '2026-10-19'] };
       igual(JSON.stringify(exportado.datasDeEnvio()), '["2026-10-19","2026-10-17"]', 'fim do período não vira envio fantasma');
-      if (typeof document !== 'undefined' && exportado.pintarRetornos && document.getElementById('lista-retornos')) {
-        exportado.estado.inventario = {
-          retornoArquivos: [{ arquivo: 'retorno_anvisa_2026_10_15_43.txt', em: '2026-10-14T15:54:00',
-            texto: 'HASH:\nMSG DE RETORNO:\nDATA: 30/12/1899', linhasDeErro: [] }],
-          apiSngpc: { envios: [{ arquivo: '', transmissao: '2026-10-14T16:26:00', situacao: 'com_erro' }] } };
-        exportado.pintarRetornos();
-        const t = document.getElementById('lista-retornos').textContent;
-        if (!t.includes('a API diz: RECUSADO')) throw new Error('retorno vazio não mostra a API: ' + t);
-      }
+      // o DOM falso guarda o que foi criado; o texto na tela e a soma deles
+      const telaDosRetornos = () => {
+        const original = documento.createElement;
+        const criados = [];
+        documento.createElement = (t) => { const e = original(t); criados.push(e); return e; };
+        try { exportado.pintarRetornos(); } finally { documento.createElement = original; }
+        return criados.map((e) => (e.textContent || '') + ' ' + (e.innerHTML || '')).join(' | ');
+      };
+      exportado.estado.inventario = {
+        retornoArquivos: [{ arquivo: 'retorno_anvisa_2026_10_15_43.txt', em: '2026-10-14T15:54:00',
+          texto: 'HASH:\nMSG DE RETORNO:\nDATA: 30/12/1899', linhasDeErro: [] }],
+        apiSngpc: { envios: [{ arquivo: '', transmissao: '2026-10-14T16:26:00', situacao: 'com_erro' }] } };
+      let t = telaDosRetornos();
+      if (!t.includes('a API diz: RECUSADO')) throw new Error('retorno vazio não mostra a API: ' + t);
+      // 23/12: vazio e sem resposta na API. Sendo o ultimo envio, aparece;
+      // com envio mais novo, nao fica no topo como se fosse atual
+      exportado.estado.inventario.apiSngpc = {};
+      t = telaDosRetornos();
+      if (!t.includes('Vazio — sem resposta')) throw new Error('vazio do último envio tem de aparecer: ' + t);
+      exportado.estado.inventario.enviosConhecidos = ['2026-10-14', '2026-12-22'];
+      t = telaDosRetornos();
+      if (t.includes('retorno_anvisa')) throw new Error('retorno vazio velho ainda aparece: ' + t);
+      if (!/14\/10\/2026, veio vazio/.test(documento.getElementById('retornos-estado').textContent)) throw new Error('não diz que o arquivo parou');
+      if (!exportado.datasDeEnvio().includes('2026-10-14')) throw new Error('o envio de 14/10 sumiu da lista');
     } finally {
       exportado.estado.inventario = {};
     }
@@ -830,5 +851,60 @@ conferir('texto que vai para innerHTML tem as tags escapadas', () => {
   igual(exportado.html(null), '', 'nulo');
 });
 
-console.log(falhas ? `\n${falhas} falha(s)\n` : '\nTudo passou.\n');
-process.exit(falhas ? 1 : 0);
+conferir('aceites: envio desconhecido pesa mais que um validado do mesmo dia', () => {
+  const p = exportado.piorEnvio([{ situacao: 'validado', transmissao: '2026-12-01T10:00:00' },
+    { situacao: 'desconhecida', transmissao: '2026-12-01T09:00:00' }]);
+  igual(p.situacao, 'desconhecida', 'desconhecida vence validado');
+  igual(exportado.piorEnvio([{ situacao: 'desconhecida' }, { situacao: 'com_erro' }]).situacao, 'com_erro', 'erro vence');
+});
+
+/* O fetch do sw.js tem de ser rede-primeiro: com cache-first o celular com
+   o app instalado ficava com o app.js velho. Roda o handler de verdade, num
+   sandbox, com rede e cache falsos. */
+async function respostaDoSw({ rede, cache, navegacao = false, lenta = false }) {
+  let ouvinte;
+  const self = { addEventListener: (tipo, f) => { if (tipo === 'fetch') ouvinte = f; }, location: { origin: 'https://exemplo' } };
+  const guardados = [];
+  const caches = {
+    match: async (req) => (req === './index.html' ? (navegacao ? respostaFalsa('index') : null) : cache),
+    open: async () => ({ put: async (req, r) => { guardados.push(r.corpo); } })
+  };
+  const fetchFalso = () => (lenta ? new Promise(() => {}) : rede === null ? Promise.reject(new Error('offline')) : Promise.resolve(rede));
+  // a espera pela rede vira 0 ms so no caso da rede lenta
+  const espera = (f, ms) => setTimeout(f, lenta ? 0 : ms);
+  const Response = { error: () => ({ corpo: 'erro de rede' }) };
+  vm.runInNewContext(textoSw, { self, caches, fetch: fetchFalso, URL, Request: function () {}, Response, Promise, console, setTimeout: espera });
+  let resposta;
+  const pendentes = [];
+  ouvinte({ request: { url: 'https://exemplo/app.js', method: 'GET', mode: navegacao ? 'navigate' : 'no-cors' },
+    respondWith: (p) => { resposta = p; }, waitUntil: (p) => { pendentes.push(p); } });
+  const r = await resposta;
+  await Promise.all(pendentes);
+  return { r, guardados };
+}
+const respostaFalsa = (corpo, status = 200) => ({ ok: status >= 200 && status < 300, status, corpo, clone() { return this; } });
+const sequenciaAsync = (async () => {
+  try {
+    const a = await respostaDoSw({ rede: respostaFalsa('nova'), cache: respostaFalsa('velha') });
+    igual(a.r.corpo, 'nova', 'com rede, a resposta tem de ser a da rede (nao cache-first)');
+    igual(a.guardados.join(), 'nova', 'a resposta da rede vai para o cache');
+    const b = await respostaDoSw({ rede: null, cache: respostaFalsa('velha') });
+    igual(b.r.corpo, 'velha', 'sem rede, vem do cache');
+    const c = await respostaDoSw({ rede: null, cache: null, navegacao: true });
+    igual(c.r.corpo, 'index', 'sem rede e sem a pagina no cache, a navegacao abre o index.html');
+    const d = await respostaDoSw({ rede: null, cache: null });
+    igual(d.r.corpo, 'erro de rede', 'recurso fora do cache, sem rede: erro de rede, nao o index');
+    const e = await respostaDoSw({ rede: respostaFalsa('parcial', 206), cache: null });
+    igual(e.guardados.length, 0, 'resposta parcial (206) nao vai para o cache');
+    const f = await respostaDoSw({ lenta: true, cache: respostaFalsa('velha') });
+    igual(f.r.corpo, 'velha', 'rede que nao responde: depois da espera, abre do cache');
+    ok('sw.js: fetch é rede-primeiro e cai para o cache offline');
+  } catch (e) {
+    erro('sw.js: fetch e rede-primeiro e cai para o cache offline', e.message);
+  }
+})();
+
+sequenciaAsync.then(() => {
+  console.log(falhas ? `\n${falhas} falha(s)\n` : '\nTudo passou.\n');
+  process.exit(falhas ? 1 : 0);
+});

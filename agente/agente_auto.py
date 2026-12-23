@@ -3314,14 +3314,14 @@ def montar_inventario(conexao, config, data_inventario=None, usar_envio=False):
     if os.path.isdir(pasta_enviados):
         arquivos = sorted(
             n for n in os.listdir(pasta_enviados)
-            if n.lower().startswith('sngpc_') and n.lower().endswith('.xml'))[-60:]
+            if n.lower().startswith('sngpc_') and n.lower().endswith('.xml'))[-ENVIOS_NA_TELA:]
         # sngpc_2026-10-15.xml e sngpc_2026-10-15_CAIXA.xml são o mesmo dia
         resultado['enviosConhecidos'] = sorted({n[6:16] for n in arquivos})
 
         periodos = {}
-        # só os últimos: abrir 60 XMLs a cada sincronização custa caro, e
-        # aceite antigo já foi marcado há muito tempo
-        for nome in arquivos[-20:]:
+        # o período de TODOS os que estão na tela: sem ele o envio só casa pela
+        # data, e o arquivado num dia e recebido no outro perdia a resposta
+        for nome in arquivos:
             try:
                 cab = mapa_xml.ler(os.path.join(pasta_enviados, nome)).get('cabecalho', {})
             except Exception:
@@ -7303,7 +7303,13 @@ ARQUIVO_CACHE_API = os.path.join(PASTA, 'api_sngpc_cache.json')
 API_CONSULTA_MINUTOS = 50
 API_CONSULTAS_POR_VEZ = 25
 API_RECUO_HASH_HORAS = 24      # hash sem resposta válida espera um dia
-API_CACHE_GUARDA = 60          # envios fora dos alvos guardados no cache (o app recebe os 30 mais novos)
+API_CACHE_GUARDA = 60          # envios fora dos alvos guardados no cache
+# Quantos envios a aba Aceites acompanha, o mesmo número nas três listas que
+# ela cruza (XML arquivados, períodos e respostas da API). Eram 60, 20 e 30:
+# o envio velho continuava na tela, mas a resposta dele não subia mais, e o
+# já conferido voltava a "Pendente" (23/12: a recusa de 14/10 virou "sem
+# resposta da ANVISA").
+ENVIOS_NA_TELA = 60
 API_RECUO_LOGIN_HORAS = 6      # login recusado: senha errada repetida trava a conta
 API_FOTO_JANELA_DIAS = 7       # envio de período mais antigo que isso não mexe no Saldo
 SITUACOES_FINAIS = ('validado', 'com_erro')
@@ -7715,7 +7721,7 @@ def atualizar_api_sngpc(conexao, config, chamar=None, agora=None):
 
 
 HASH_DO_SITE = re.compile(r'(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])')
-API_INFORMADOS_MAX = 40
+API_INFORMADOS_MAX = 80
 
 
 def receber_hashes_do_site(colado):
@@ -7744,11 +7750,16 @@ def resumo_dos_hashes(hashes, cache=None):
     cache = ler_cache_api() if cache is None else cache
     envios = cache.get('envios') or {}
     conta = {}
+    falhas = cache.get('_falhas') or {}
     for h in hashes:
-        situacao = (envios.get(h) or {}).get('situacao') or 'sem resposta'
+        # 25 consultas por hora: colar mais que isso deixa o resto na fila, e
+        # "sem resposta da API" fazia parecer que a ANVISA não os conhecia
+        situacao = ((envios.get(h) or {}).get('situacao')
+                    or ('sem resposta' if h in falhas or cache.get('_erro') else 'na fila'))
         conta[situacao] = conta.get(situacao, 0) + 1
     nomes = {'validado': 'validado(s) sem erro', 'com_erro': 'RECUSADO(S) com erro',
-             'processando': 'ainda sem validação', 'sem resposta': 'sem resposta da API'}
+             'processando': 'ainda sem validação', 'sem resposta': 'sem resposta da API',
+             'na fila': 'na fila (o agente consulta %d por hora)' % API_CONSULTAS_POR_VEZ}
     partes = ['%d %s' % (n, nomes.get(k, k)) for k, n in sorted(conta.items())]
     erro = cache.get('_erro')
     return '%d envio(s) do site: %s.%s' % (len(hashes), ', '.join(partes),
@@ -7765,7 +7776,7 @@ def envios_da_api_em_cache(cache=None):
         'consultadoEm': cache.get('_em', ''),
         'formulaDoHash': NOME_FORMULA.get(cache.get('_formula') or '', ''),
         'erro': cache.get('_erro', ''),
-        'envios': envios[-30:],
+        'envios': envios[-ENVIOS_NA_TELA:],
         'envioDoDigifarma': envio_do_digifarma(cache),
     }
 
@@ -8303,15 +8314,17 @@ def aplicar_config(config, pedido):
     configuração de longe só é aceitável se ficar registrado o que era."""
     chave = texto(pedido.get('chave'))
 
-    # DESLIGAR a escrita é a única exceção, e ela é segura por ser de mão
-    # única: o app pode fechar a porta, nunca abri-la. Ligar continua sendo
-    # ato local, no servidor, porque é a direção perigosa.
+    # A escrita no Digifarma é a única exceção. DESLIGAR de longe vale a
+    # qualquer hora e é definitivo. LIGAR de longe também passa, mas sempre
+    # com prazo (JANELA_AJUSTE_MINUTOS): fecha sozinha, sem depender de
+    # alguém lembrar. (Antes este comentário dizia que ligar era só local;
+    # o prazo é o que tornou o ligar de longe aceitável.)
     #
-    # A assimetria não é preciosismo. A escrita foi ligada num dia em que a
-    # farmácia estava no servidor, e ficou ligada porque no dia seguinte não
-    # estava mais — com os botões que gravam no Digifarma vivos num celular
-    # que fica no balcão. Uma trava que não dá para desarmar de longe acaba
-    # ficando armada.
+    # Desligar de longe e o prazo não são preciosismo. A escrita foi ligada
+    # num dia em que a farmácia estava no servidor, e ficou ligada porque no
+    # dia seguinte não estava mais — com os botões que gravam no Digifarma
+    # vivos num celular que fica no balcão. Uma trava que não dá para
+    # desarmar de longe acaba ficando armada.
     if chave == 'permitir_ajuste_estoque':
         ligar = texto(pedido.get('valor')).lower() in ('true', 'sim', 's', '1', 'on')
         atual_cfg = carregar_config()

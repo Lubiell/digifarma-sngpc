@@ -2328,6 +2328,15 @@ def principal():
              '1 validado(s) sem erro' in resumo and '1 RECUSADO(S) com erro' in resumo
              and '1 ainda sem validação' in resumo and H_OK not in resumo, resumo)
     conferir('site: texto sem hash não vira consulta', ag.receber_hashes_do_site('CNPJ 44744950000104') == [])
+    # 23/12: com mais de 30 envios a resposta dos antigos parava de subir
+    muitos = {'%032X' % i: {'de': '2026-10-13', 'ate': '2026-10-13', 'situacao': 'validado',
+                            'transmissao': '2026-10-14T%02d:%02d:00' % (i // 60, i % 60)} for i in range(50)}
+    conferir('Aceites: a API publica tantos envios quantos a tela mostra',
+             len(ag.envios_da_api_em_cache({'envios': muitos})['envios']) == 50)
+    resumo = ag.resumo_dos_hashes(['A' * 32, 'B' * 32, 'C' * 32],
+                                  {'envios': {'A' * 32: {'situacao': 'validado'}}, '_falhas': {'B' * 32: 'x'}})
+    conferir('site: hash ainda não consultado é "na fila", não "sem resposta"',
+             '1 na fila' in resumo and '1 sem resposta da API' in resumo and '1 validado' in resumo, resumo)
     # a sincronização de hora em hora não pode pular a consulta por segundos
     cache_h = ag.ler_cache_api()
     cache_h['_em'] = '2026-10-17T13:05:01'
