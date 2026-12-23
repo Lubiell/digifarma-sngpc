@@ -3060,6 +3060,7 @@ def principal():
     import contextlib as ctx
     import hashlib as hl
     import io as io_
+    import re
     import time
     raiz = os.path.join(pasta, 'Digifarma')
     xmls = os.path.join(raiz, 'Aplicativos', 'VerificaXML')
@@ -3081,6 +3082,10 @@ def principal():
     grava('Logs/guid.txt', ('%s-%s-%s-%s-%s' % (h3[:8], h3[8:12], h3[12:16], h3[16:20], h3[20:])).encode())
     grava('Logs/%s_12345678901.txt' % h4, b'nada')
     grava('Aplicativos/copia.bin', enviado)
+    grava('Aplicativos/Temp/sngpc.zip', b'PK-envio')
+    h6 = hl.md5(b64.b64encode(b'PK-envio')).hexdigest().upper()
+    grava('Logs/anvisa.log', b'E' * 32)
+    grava('Logs/MARIA SOUZA.log', b'D' * 32)
     grava('Logs/MARIA SILVA.txt', b'F' * 32)
     grava('Logs/r_123.456.789-01.txt', h1.encode())
     grava('Logs/longo.txt', b'A' * 64)
@@ -3097,14 +3102,14 @@ def principal():
         finally:
             ag.PASTA = antes
         return {c.replace(os.sep, '/'): v for c, v in r.items()}, balde.getvalue()
-    todos = [h1, h2, h3, h4, h5]
+    todos = [h1, h2, h3, h4, h5, h6]
     r, saida_h = procura(todos)
     certos = {c for c, v in r.items() if v['dentro'] or v['md5']}
     conferir('hash nos arquivos: acha em texto, UTF-16, GUID, nome e MD5 do arquivo',
              certos == {'Logs/envio.log', 'Logs/utf16.txt', 'Logs/guid.txt',
                         'Logs/%s_12345678901.txt' % h4, 'Aplicativos/copia.bin',
-                        'Logs/r_123.456.789-01.txt'}
-             and r['Aplicativos/copia.bin']['md5'], r)
+                        'Aplicativos/Temp/sngpc.zip', 'Logs/r_123.456.789-01.txt'}
+             and r['Aplicativos/copia.bin']['md5'] and r['Aplicativos/Temp/sngpc.zip']['md5'], r)
     conferir('hash nos arquivos: pula arquivo velho, banco e a pasta do agente',
              not any(p in c for c in r for p in ('velho', 'BANCO', 'Agente')), r)
     conferir('hash nos arquivos: código desconhecido fica à parte e o longo não conta',
@@ -3113,7 +3118,8 @@ def principal():
     conferir('hash nos arquivos: não imprime hash, CPF nem nome de paciente',
              not any(h in saida_h.upper() for h in todos + ['F' * 32])
              and '12345678901' not in saida_h and '456.789' not in saida_h
-             and 'MARIA' not in saida_h and 'Logs: *.txt — 1' in saida_h and 'ACHEI: 6' in saida_h, saida_h)
+             and 'MARIA' not in saida_h and 'Logs: *.txt — 1' in saida_h and 'ACHEI: 7' in saida_h
+             and 'Logs: anvisa.log' in saida_h, saida_h)
     r, saida_h = procura([h1])
     conferir('hash nos arquivos: com um hash só, pede para colar o relatório',
              r == {} and 'Colar relatório da ANVISA' in saida_h, saida_h)
@@ -3123,10 +3129,30 @@ def principal():
         os.symlink(raiz, os.path.join(raiz, 'volta'))
         r, saida_h = procura(todos)
         conferir('hash nos arquivos: não entra em atalho de pasta que dá volta',
-                 not any(c.startswith('volta') for c in r) and 'ACHEI: 6' in saida_h, r)
+                 not any(c.startswith('volta') for c in r) and 'ACHEI: 7' in saida_h
+                 and 'PARCIAL' not in saida_h, r)
+    conferir('hash nos arquivos: prazo vencido para a listagem na hora',
+             list(ag.arquivos_de(raiz, 0)) == [None])
     conferir('hash nos arquivos: a raiz é a pasta Digifarma, nunca o disco todo',
              ag.raiz_do_digifarma(xmls) == raiz
              and ag.raiz_do_digifarma(os.path.join(pasta, 'xml')) == os.path.join(pasta, 'xml'))
+
+    os.makedirs(os.path.join(xmls, 'enviados'))
+    for nome, dia in (('SNGPC.XML', 22), ('sngpc.zip', 8), ('enviados/sngpc_2026-12-22.xml', 22),
+                      ('enviados/sngpc_2026-10-08.zip', 8)):
+        grava('Aplicativos/VerificaXML/' + nome, b'x')
+        quando = datetime.datetime(2026, 12 if dia == 22 else 10, dia, 17).timestamp()
+        os.utime(os.path.join(xmls, *nome.split('/')), (quando, quando))
+    balde = io_.StringIO()
+    with ctx.redirect_stdout(balde):
+        ag.situacao_dos_xml(xmls)
+    saida_h = balde.getvalue()
+    conferir('situação dos XML: mostra que o zip parou e o XML seguiu',
+             re.search(r'SNGPC.XML +22/12/2026 17:00', saida_h)
+             and re.search(r'sngpc.zip +08/10/2026 17:00', saida_h)
+             and re.search(r'MOVIMENTACAO.XML +não existe', saida_h)
+             and '.xml: 1, o mais novo de 22/12/2026' in saida_h
+             and '.zip: 1, o mais novo de 08/10/2026' in saida_h, saida_h)
 
     texto_xml = 'ação\r\nfim'
     alvo_xml, alvo_zip = os.path.join(pasta, 'f.xml'), os.path.join(pasta, 'f.zip')

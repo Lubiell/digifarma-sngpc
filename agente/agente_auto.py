@@ -6836,9 +6836,15 @@ def testar_api_sngpc(conexao, chamar=None):
         [hash_envio] + list(ler_cache_api().get('_informados') or []),
         xml_arquivados(PASTA_XML_ATUAL[0]))
     if formula:
-        print('fórmula do hash: %s (bateu com %s). Com ela o agente consulta' % (
+        extensao = os.path.splitext(arquivo)[1].lower()
+        servem = sorted(d for d, c in xml_arquivados(PASTA_XML_ATUAL[0])
+                        if c.lower().endswith(extensao))
+        print('fórmula do hash: %s (bateu com %s).' % (
             NOME_FORMULA.get(formula, formula), os.path.basename(arquivo)))
-        print('sozinho todos os envios arquivados, não só o último que o Digifarma guardou.')
+        print('Com ela o agente consulta sozinho os envios com %s guardado: %d, o mais' % (
+            extensao, len(servem)))
+        print('novo de %s. Envio sem esse arquivo continua precisando do relatório colado.' % (
+            dataBR_texto(servem[-1]) if servem else '?'))
     else:
         arquivados = xml_arquivados(PASTA_XML_ATUAL[0])
         print('fórmula do hash: nenhuma das %d contas testadas bateu com os hashes' % len(NOME_FORMULA))
@@ -6846,6 +6852,7 @@ def testar_api_sngpc(conexao, chamar=None):
             sum(c.lower().endswith('.xml') for _, c in arquivados),
             sum(c.lower().endswith('.zip') for _, c in arquivados)))
         print('consultados.')
+    situacao_dos_xml(PASTA_XML_ATUAL[0])
     print('')
     try:
         procurar_hashes_no_banco(conexao, hash_envio)
@@ -7404,16 +7411,63 @@ BUSCA_HASH_MAX_ARQUIVO = 20 * 1024 * 1024
 BUSCA_HASH_SEGUNDOS = 40       # roda na fila de pedidos, que não pode travar
 BUSCA_HASH_PULA = ('.fdb', '.gdb', '.fbk', '.gbk', '.exe', '.dll', '.bpl', '.ocx',
                    '.png', '.jpg', '.jpeg', '.bmp', '.ico', '.pdf')
+BUSCA_HASH_NOME = re.compile(
+    r'(?i)(?:anvisa|sngpc|digifarma|chromedriver|selenium|config|api|envio)[a-z0-9_.-]{0,30}\.(?:log|ini)')
 HASH_EM_BYTES = re.compile(rb'(?<![0-9A-F])(?:[0-9A-F]{32}|[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12})(?![0-9A-F])')
 
 
-def eh_atalho_de_pasta(caminho):
-    """Link ou junction do Windows: o os.walk entra em junction e pode dar volta."""
-    try:
-        info = os.lstat(caminho)
-    except OSError:
-        return True
-    return os.path.islink(caminho) or bool(getattr(info, 'st_file_attributes', 0) & 0x400)
+def arquivos_de(raiz, prazo, fora=''):
+    """(caminho, tamanho, mtime) de tudo em `raiz`; o último item é None se o
+    prazo acabou. Usa o que o Windows já devolve ao listar a pasta: um os.stat
+    por arquivo estourou o tempo no servidor (23/12). Não entra em link nem em
+    junction, que podem dar volta."""
+    import time
+    fila = [raiz]
+    while fila:
+        try:
+            itens = os.scandir(fila.pop(0))
+        except OSError:
+            continue
+        with itens:
+            while True:
+                if time.monotonic() > prazo:
+                    yield None
+                    return
+                try:
+                    item = next(itens, None)
+                    if item is None:
+                        break
+                    info = item.stat(follow_symlinks=False)
+                    if item.is_symlink():
+                        continue
+                    if item.is_dir(follow_symlinks=False):
+                        # 0x400 é junction; em arquivo é só compactação ou nuvem
+                        if getattr(info, 'st_file_attributes', 0) & 0x400:
+                            continue
+                        if os.path.normcase(os.path.abspath(item.path)) != fora:
+                            fila.append(item.path)
+                        continue
+                except OSError:
+                    continue
+                yield item.path, info.st_size, info.st_mtime
+
+
+def situacao_dos_xml(pasta_xml):
+    """De quando são os arquivos de envio da pasta e os guardados pelo agente.
+    O hash sai do sngpc.zip: se ele parou num dia e o XML seguiu, os envios de
+    depois não têm hash para calcular."""
+    print('arquivos de envio na pasta do Digifarma:')
+    for nome in XML_DE_ENVIO:
+        try:
+            quando = datetime.datetime.fromtimestamp(os.path.getmtime(os.path.join(pasta_xml, nome)))
+            print('  %-18s %s' % (nome, quando.strftime('%d/%m/%Y %H:%M')))
+        except OSError:
+            print('  %-18s não existe' % nome)
+    guardados = xml_arquivados(pasta_xml)
+    for extensao in ('.xml', '.zip'):
+        datas = [d for d, c in guardados if c.lower().endswith(extensao)]
+        print('  guardados pelo agente em %s: %d%s' % (extensao, len(datas),
+              ', o mais novo de %s' % dataBR_texto(max(datas)) if datas else ''))
 
 
 def raiz_do_digifarma(pasta_xml):
@@ -7430,8 +7484,9 @@ def raiz_do_digifarma(pasta_xml):
 def procurar_hash_nos_arquivos(pasta_xml, conhecidos, agora=None, segundos=BUSCA_HASH_SEGUNDOS):
     """Procura, nos arquivos do Digifarma mexidos há pouco, os hashes que a
     ANVISA já mostrou: dentro do arquivo, no nome dele, ou como MD5 do próprio
-    arquivo (o que foi enviado). Imprime nomes e contagens, nunca um hash.
+    arquivo, cru ou em base64 (o que foi enviado). Imprime nomes e contagens, nunca um hash.
     Devolve {caminho relativo: {'dentro', 'md5', 'outros'}}."""
+    import base64
     import hashlib
     import time
     conhecidos = {texto(h).strip().upper() for h in conhecidos or []}
@@ -7452,31 +7507,18 @@ def procurar_hash_nos_arquivos(pasta_xml, conhecidos, agora=None, segundos=BUSCA
     # a pasta do agente guarda os hashes colados: acharia a si mesma
     daqui = os.path.normcase(os.path.abspath(PASTA))
     candidatos, pulados, estourou = [], 0, False
-    for base, pastas, nomes in os.walk(raiz):
-        pastas[:] = [p for p in pastas
-                     if os.path.normcase(os.path.abspath(os.path.join(base, p))) != daqui
-                     and not eh_atalho_de_pasta(os.path.join(base, p))]
-        if os.path.normcase(os.path.abspath(base)) == daqui:
-            continue
-        for nome in nomes:
-            # metade do tempo para listar, o resto para ler
-            if time.monotonic() > prazo - segundos / 2:
-                estourou = True
-                break
-            caminho = os.path.join(base, nome)
-            try:
-                info = os.stat(caminho)
-            except OSError:
-                continue
-            if info.st_mtime < corte or nome.lower().endswith(BUSCA_HASH_PULA):
-                continue
-            if info.st_size > BUSCA_HASH_MAX_ARQUIVO:
-                pulados += 1
-                continue
-            candidatos.append((info.st_mtime, caminho))
-        if estourou or time.monotonic() > prazo - segundos / 2:
+    # metade do tempo para listar, o resto para ler
+    for achado in arquivos_de(raiz, prazo - segundos / 2, daqui):
+        if achado is None:
             estourou = True
             break
+        caminho, tamanho, quando = achado
+        if quando < corte or caminho.lower().endswith(BUSCA_HASH_PULA):
+            continue
+        if tamanho > BUSCA_HASH_MAX_ARQUIVO:
+            pulados += 1
+            continue
+        candidatos.append((quando, caminho))
     candidatos.sort(reverse=True)  # os mais novos primeiro, se o tempo acabar
     achados, lidos, sem_acesso = {}, 0, 0
     for quando, caminho in candidatos:
@@ -7494,7 +7536,9 @@ def procurar_hash_nos_arquivos(pasta_xml, conhecidos, agora=None, segundos=BUSCA
         conteudo = bruto.replace(b'\0', b'').upper() + b'\n' + os.path.basename(caminho).upper().encode('utf-8', 'replace')
         vistos = {m.replace(b'-', b'').decode('ascii') for m in HASH_EM_BYTES.findall(conteudo)}
         dentro = len(vistos & conhecidos)
-        bate = hashlib.md5(bruto).hexdigest().upper() in conhecidos
+        # 23/12: o hash da ANVISA é o MD5 do zip em base64
+        bate = bool({hashlib.md5(b).hexdigest().upper()
+                     for b in (bruto, base64.b64encode(bruto))} & conhecidos)
         if dentro or bate or vistos:
             achados[os.path.relpath(caminho, raiz)] = {
                 'dentro': dentro, 'md5': bate, 'outros': len(vistos - conhecidos), 'em': quando}
@@ -7517,7 +7561,7 @@ def procurar_hash_nos_arquivos(pasta_xml, conhecidos, agora=None, segundos=BUSCA
             dia = datetime.datetime.fromtimestamp(a['em']).strftime('%d/%m/%Y')
             print('  %s (%s): %s' % (nome_limpo(rel), dia, ' e '.join(
                 (['%d hash(es) dentro' % a['dentro']] if a['dentro'] else [])
-                + (['o MD5 do arquivo É o hash do envio'] if a['md5'] else []))))
+                + (['é o arquivo enviado (o hash dele bate)'] if a['md5'] else []))))
         if len(certos) > 20:
             print('  ... e mais %d' % (len(certos) - 20))
     else:
@@ -7531,8 +7575,11 @@ def procurar_hash_nos_arquivos(pasta_xml, conhecidos, agora=None, segundos=BUSCA
         grupos = {}
         for rel in outros:
             partes = rel.replace('\\', '/').split('/')
-            chave = '%s: *%s' % (nome_limpo(partes[0]) if len(partes) > 1 else 'raiz',
-                                 os.path.splitext(partes[-1])[1].lower()[:8])
+            extensao = os.path.splitext(partes[-1])[1].lower()[:8]
+            # o nome só aparece quando é claramente de programa
+            chave = '%s: %s' % (nome_limpo(partes[0]) if len(partes) > 1 else 'raiz',
+                                nome_limpo(partes[-1]) if BUSCA_HASH_NOME.fullmatch(partes[-1])
+                                else '*' + extensao)
             grupos[chave] = grupos.get(chave, 0) + 1
         for chave in sorted(grupos, key=grupos.get, reverse=True)[:10]:
             print('  %s — %d arquivo(s)' % (chave, grupos[chave]))
