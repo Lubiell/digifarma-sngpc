@@ -160,6 +160,11 @@ vez no servidor antes do primeiro módulo (`consultas.py`).
   os hashes já conhecidos nos arquivos da pasta Digifarma (só leitura, até
   40 s, sem imprimir hash nem nome de paciente) e testa mais contas para a
   fórmula. Falta a farmácia colar o relatório da ANVISA e rodar.
+- 23/12: FÓRMULA ACHADA no servidor: hash = MD5 do sngpc.zip em base64 (bateu
+  com sngpc_2026-10-08.zip). Mas nenhum zip mais novo bateu, e o de 08/10 é o
+  dia em que o HASH_ULT_ENVIO parou: ao que parece o Digifarma também parou de
+  gravar o sngpc.zip. O relatório agora mostra a data de cada arquivo e procura
+  um zip novo na pasta Digifarma. Sem zip novo, segue o relatório colado.
 
 ## Em andamento
 - 06/11: a ponte da cotação ficou sem sinal desde 02:51 — o servidor
