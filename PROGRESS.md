@@ -155,6 +155,12 @@ vez no servidor antes do primeiro módulo (`consultas.py`).
   23/12 o HASH_ULT_ENVIO continuava em 08/10: a troca não resolveu ou nenhum
   envio saiu pelo Anvisa.exe desde então. Chamado ao Digifarma pendente.
 
+- 23/12: a farmácia confirmou que envia pelo Digifarma, então o hash parado é
+  defeito dele (chamado com o suporte). O relatório Login SNGPC agora procura
+  os hashes já conhecidos nos arquivos da pasta Digifarma (só leitura, até
+  40 s, sem imprimir hash nem nome de paciente) e testa mais contas para a
+  fórmula. Falta a farmácia colar o relatório da ANVISA e rodar.
+
 ## Em andamento
 - 06/11: a ponte da cotação ficou sem sinal desde 02:51 — o servidor
   reiniciou de madrugada e parou na tela de entrada do Windows. Novo

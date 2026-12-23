@@ -3055,6 +3055,96 @@ def principal():
     erro = ag.limpar_texto_erro(RuntimeError('falhou ' + hash_b))
     conferir('sessão: erro não mostra hash', hash_b not in erro, erro)
 
+    # ---------- 23/12: hash nos arquivos do Digifarma ----------
+    import base64 as b64
+    import contextlib as ctx
+    import hashlib as hl
+    import io as io_
+    import time
+    raiz = os.path.join(pasta, 'Digifarma')
+    xmls = os.path.join(raiz, 'Aplicativos', 'VerificaXML')
+    os.makedirs(xmls)
+    h1, h2, h3, h4 = ('%032X' % (0xA1B2C3D4E5 * n) for n in (3, 5, 7, 11))
+    enviado = b'<mensagemSNGPC>x</mensagemSNGPC>'
+    h5 = hl.md5(enviado).hexdigest().upper()
+
+    def grava(rel, conteudo, dias=0):
+        c = os.path.join(raiz, *rel.split('/'))
+        os.makedirs(os.path.dirname(c), exist_ok=True)
+        with open(c, 'wb') as f:
+            f.write(conteudo)
+        if dias:
+            velho = time.time() - dias * 86400
+            os.utime(c, (velho, velho))
+    grava('Logs/envio.log', ('ok hash=%s fim' % h1.lower()).encode())
+    grava('Logs/utf16.txt', ('hash ' + h2).encode('utf-16'))
+    grava('Logs/guid.txt', ('%s-%s-%s-%s-%s' % (h3[:8], h3[8:12], h3[12:16], h3[16:20], h3[20:])).encode())
+    grava('Logs/%s_12345678901.txt' % h4, b'nada')
+    grava('Aplicativos/copia.bin', enviado)
+    grava('Logs/MARIA SILVA.txt', b'F' * 32)
+    grava('Logs/r_123.456.789-01.txt', h1.encode())
+    grava('Logs/longo.txt', b'A' * 64)
+    grava('Logs/velho.log', h1.encode(), dias=200)
+    grava('Dados/BANCO.FDB', h1.encode())
+    grava('Agente/api_sngpc_cache.json', h1.encode())
+
+    def procura(conhecidos, **k):
+        balde, antes = io_.StringIO(), ag.PASTA
+        ag.PASTA = os.path.join(raiz, 'Agente')
+        try:
+            with ctx.redirect_stdout(balde):
+                r = ag.procurar_hash_nos_arquivos(xmls, conhecidos, **k)
+        finally:
+            ag.PASTA = antes
+        return {c.replace(os.sep, '/'): v for c, v in r.items()}, balde.getvalue()
+    todos = [h1, h2, h3, h4, h5]
+    r, saida_h = procura(todos)
+    certos = {c for c, v in r.items() if v['dentro'] or v['md5']}
+    conferir('hash nos arquivos: acha em texto, UTF-16, GUID, nome e MD5 do arquivo',
+             certos == {'Logs/envio.log', 'Logs/utf16.txt', 'Logs/guid.txt',
+                        'Logs/%s_12345678901.txt' % h4, 'Aplicativos/copia.bin',
+                        'Logs/r_123.456.789-01.txt'}
+             and r['Aplicativos/copia.bin']['md5'], r)
+    conferir('hash nos arquivos: pula arquivo velho, banco e a pasta do agente',
+             not any(p in c for c in r for p in ('velho', 'BANCO', 'Agente')), r)
+    conferir('hash nos arquivos: código desconhecido fica à parte e o longo não conta',
+             r['Logs/MARIA SILVA.txt'] == dict(r['Logs/MARIA SILVA.txt'], dentro=0, md5=False, outros=1)
+             and 'Logs/longo.txt' not in r, r)
+    conferir('hash nos arquivos: não imprime hash, CPF nem nome de paciente',
+             not any(h in saida_h.upper() for h in todos + ['F' * 32])
+             and '12345678901' not in saida_h and '456.789' not in saida_h
+             and 'MARIA' not in saida_h and 'Logs: *.txt — 1' in saida_h and 'ACHEI: 6' in saida_h, saida_h)
+    r, saida_h = procura([h1])
+    conferir('hash nos arquivos: com um hash só, pede para colar o relatório',
+             r == {} and 'Colar relatório da ANVISA' in saida_h, saida_h)
+    r, saida_h = procura(todos, segundos=-1)
+    conferir('hash nos arquivos: sem tempo, avisa que não terminou', 'PARCIAL' in saida_h, saida_h)
+    if hasattr(os, 'symlink') and os.name != 'nt':
+        os.symlink(raiz, os.path.join(raiz, 'volta'))
+        r, saida_h = procura(todos)
+        conferir('hash nos arquivos: não entra em atalho de pasta que dá volta',
+                 not any(c.startswith('volta') for c in r) and 'ACHEI: 6' in saida_h, r)
+    conferir('hash nos arquivos: a raiz é a pasta Digifarma, nunca o disco todo',
+             ag.raiz_do_digifarma(xmls) == raiz
+             and ag.raiz_do_digifarma(os.path.join(pasta, 'xml')) == os.path.join(pasta, 'xml'))
+
+    texto_xml = 'ação\r\nfim'
+    alvo_xml, alvo_zip = os.path.join(pasta, 'f.xml'), os.path.join(pasta, 'f.zip')
+    for c in (alvo_xml, alvo_zip):
+        with open(c, 'wb') as f:
+            f.write(texto_xml.encode('latin-1'))
+    contas, contas_zip = ag.hashes_do_arquivo(alvo_xml), ag.hashes_do_arquivo(alvo_zip)
+
+    def md5_(b):
+        return hl.md5(b).hexdigest().upper()
+    conferir('fórmula: XML em outra codificação, quebra de linha e base64',
+             contas['md5_utf8'] == md5_(texto_xml.encode('utf-8'))
+             and contas['md5_utf16'] == md5_(texto_xml.encode('utf-16-le'))
+             and contas['md5_lf'] == md5_('ação\nfim'.encode('latin-1'))
+             and contas['md5_sem_quebras'] == md5_('açãofim'.encode('latin-1'))
+             and contas_zip['zip_md5_b64'] == md5_(b64.b64encode(texto_xml.encode('latin-1')))
+             and set(contas) | set(contas_zip) == set(ag.NOME_FORMULA), contas)
+
     shutil.rmtree(pasta, ignore_errors=True)
     print('\n%s\n' % ('%d falha(s)' % len(falhas) if falhas else 'Tudo passou.'))
     return 1 if falhas else 0
