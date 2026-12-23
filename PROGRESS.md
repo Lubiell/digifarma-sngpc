@@ -145,6 +145,16 @@ vez no servidor antes do primeiro módulo (`consultas.py`).
   (3) Sessão do site: Anvisa.exe aberto, mas sem chromedriver e sem Chrome
   com porta de depuração; o diagnóstico passa a listar CefSharp e WebView2.
 
+- 23/12: a recusa de 14/10 voltou a aparecer como "sem resposta da ANVISA" no
+  app. Causa: a tela lista 60 envios, mas o agente só publicava 30 respostas
+  da API e 20 períodos; passado esse número, o envio conferido voltava a
+  "Pendente". Agora são 60 nas três listas. O aviso de hash parado lista só o
+  que falta conferir e some quando tudo tem resposta; arquivo de retorno
+  vazio e velho sai do topo; dá para colar 80 hashes (eram 40).
+- 15/12: chromedriver do servidor atualizado de 155 para 159 (Chrome 159). Em
+  23/12 o HASH_ULT_ENVIO continuava em 08/10: a troca não resolveu ou nenhum
+  envio saiu pelo Anvisa.exe desde então. Chamado ao Digifarma pendente.
+
 ## Em andamento
 - 06/11: a ponte da cotação ficou sem sinal desde 02:51 — o servidor
   reiniciou de madrugada e parou na tela de entrada do Windows. Novo

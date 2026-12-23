@@ -2149,11 +2149,23 @@ function pintarRetornos() {
   if (!alvo) return;
   alvo.innerHTML = '';
   const publicado = Array.isArray(estado.inventario?.retornoArquivos);
-  const retornos = lista('retornoArquivos');
+  const todos = lista('retornoArquivos');
+  // Arquivo vazio de antes do ultimo envio nao diz nada e nao tem o que
+  // fazer com ele: o de 14/10 seguia no topo em 23/12 como se fosse novo. O
+  // envio daquele dia continua na lista abaixo, pendente se ninguem conferiu.
+  const ultimoEnvio = datasDeEnvio()[0] || '';
+  const velhos = todos.filter((r) => {
+    const dia = String(r.em || '').slice(0, 10);
+    return !(r.linhasDeErro || []).length && retornoSemResposta(r.texto) && dia < ultimoEnvio
+      && !envioDaApi(dia) && !envioDaApiPelaData(dia);
+  });
+  const retornos = todos.filter((r) => !velhos.includes(r));
   estadoTexto.textContent = !publicado
     ? 'O agente do servidor ainda não manda as respostas. Atualize o agente na aba Servidor.'
     : (retornos.length ? 'Os arquivos de retorno mais recentes, do mais novo para o mais velho.'
-      : 'Nenhum arquivo de retorno na pasta do Digifarma.');
+      : (velhos.length ? 'O Digifarma não grava a resposta da ANVISA em arquivo: o último, de '
+          + dataBR(String(velhos[0].em).slice(0, 10)) + ', veio vazio. Veja a situação de cada envio abaixo.'
+        : 'Nenhum arquivo de retorno na pasta do Digifarma.'));
   retornos.slice(0, 5).forEach((r, n) => {
     const temErro = (r.linhasDeErro || []).length > 0;
     const vazio = !temErro && retornoSemResposta(r.texto);
@@ -2298,6 +2310,8 @@ function pintarResumoApi() {
    aviso, hash parado no de 26/11). O dia de hoje fica de fora: o envio
    acabou de sair e o agente ainda nao passou. */
 function hashParado() {
+  // so os envios que continuam sem resposta: colado o relatorio (ou marcado a
+  // mao), o aviso ja cumpriu o papel. Ele ficava aceso para sempre (23/12)
   const t = String(estado.inventario?.apiSngpc?.envioDoDigifarma?.transmissao || '').slice(0, 10);
   if (!t) return null;
   const envio = estado.inventario?.envio;
@@ -2305,14 +2319,16 @@ function hashParado() {
   const datas = lista('enviosConhecidos').map((d) => String(d).slice(0, 10));
   if (doXml) datas.push(doXml[1]);
   const hoje = hojeLocal();
-  const depois = datas.filter((d) => d > t && d < hoje).sort().pop();
-  return depois ? { doHash: t, depois } : null;
+  const faltam = [...new Set(datas)].filter((d) => d > t && d < hoje
+    && !estado.aceites?.[d]?.status && !envioDaApi(d) && !envioDaApiPelaData(d)).sort();
+  return faltam.length ? { doHash: t, faltam } : null;
 }
 
 /* O Digifarma so guarda o hash do ultimo envio; o Relatorio Status de
    Transmissao do site mostra o de todos. Colado aqui, o agente consulta cada
    um na API oficial e os Aceites se preenchem. Os hashes passam pelo pedido
    e o agente os apaga dali na primeira passagem. */
+const MAXIMO_HASHES = 80; // o mesmo API_INFORMADOS_MAX do agente
 function hashesDoTexto(t) {
   // sem lookbehind: Safari anterior ao 16.4 nao carrega o app.js inteiro
   return [...new Set((String(t || '').match(/[0-9a-f]+/gi) || [])
@@ -2341,12 +2357,13 @@ function colarRelatorioAnvisa() {
         if (!hashes.length) { avisar('Nenhum código de Hash Identificação no texto colado.'); return; }
         fecharModal();
         gravarPedido({
-          acao: 'hashes_anvisa', texto: hashes.slice(0, 40).join(' '),
+          acao: 'hashes_anvisa', texto: hashes.slice(0, MAXIMO_HASHES).join(' '),
           pedidoEm: agora(), pedidoPor: estado.operador, estado: 'pendente'
         }).then((ok) => {
-          if (ok) avisar((hashes.length > 40
-            ? 'Mandei os 40 primeiros de ' + hashes.length + ' (os mais recentes do relatório). '
-            : hashes.length + ' envio(s) enviado(s) ao agente. ') + 'Em até 5 minutos os Aceites se atualizam.');
+          if (ok) avisar((hashes.length > MAXIMO_HASHES
+            ? 'Mandei os ' + MAXIMO_HASHES + ' primeiros de ' + hashes.length + ' (os mais recentes do relatório). '
+            : hashes.length + ' envio(s) enviado(s) ao agente. ') + 'Em até 5 minutos os Aceites começam a se '
+            + 'atualizar' + (hashes.length > 25 ? '; são 25 consultas por hora.' : '.'));
         })
           .catch((e) => avisar('O Firebase recusou o pedido: ' + (e.message || e)));
       } }
@@ -2365,9 +2382,12 @@ function pintarAceites() {
   const parado = hashParado();
   if (parado) {
     const aviso = criar('p', 'motivo');
-    aviso.textContent = 'Atenção: o Digifarma parou de guardar o hash dos envios. O último que ele tem é o '
-      + 'recebido pela ANVISA em ' + dataBR(parado.doHash) + ', e já houve envio em ' + dataBR(parado.depois)
-      + '. Os envios depois desse não são conferidos sozinhos: toque em "Colar relatório da ANVISA".';
+    const n = parado.faltam.length;
+    aviso.textContent = (n === 1 ? 'Falta conferir 1 envio: ' : 'Faltam conferir ' + n + ' envios: ')
+      + (n > 5 ? 'de ' + dataBR(parado.faltam[0]) + ' a ' + dataBR(parado.faltam[n - 1])
+        : parado.faltam.map(dataBR).join(', '))
+      + '. O Digifarma não guarda o hash dos envios desde o recebido pela ANVISA em ' + dataBR(parado.doHash)
+      + ', e sem ele o agente não consulta sozinho. Toque em "Colar relatório da ANVISA".';
     alvo.appendChild(aviso);
   }
   alvo.appendChild(colar);
